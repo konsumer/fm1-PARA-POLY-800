@@ -27,9 +27,11 @@
 static inline int32_t m30(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 30); }
 static inline int32_t m24(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 24); }
 static inline int32_t m16(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 16); }
-static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi
+                                                                              : x; }
 static inline int32_t absi(int32_t x) { return x < 0 ? -x : x; }
-static inline int32_t sat(int32_t x, int32_t lim) { return x > lim ? lim : x < -lim ? -lim : x; }
+static inline int32_t sat(int32_t x, int32_t lim) { return x > lim ? lim : x < -lim ? -lim
+                                                                                    : x; }
 
 /* ---------------------------------------------------------------- random */
 static uint64_t rng = 1; /* the original's xorshift64 */
@@ -40,7 +42,7 @@ static uint32_t urand32(void) {
   return (uint32_t)(rng >> 32);
 }
 static int32_t urand24(void) { return (int32_t)(urand32() >> 8); } /* [0, 1) Q24 */
-static int32_t gauss24(void) {                                      /* unit variance, Q24 (sum of four uniforms) */
+static int32_t gauss24(void) {                                     /* unit variance, Q24 (sum of four uniforms) */
   int32_t s = 0;
   for (int i = 0; i < 4; i++) {
     s += urand24() - (ONE24 >> 1);
@@ -71,7 +73,7 @@ static void bq_clear(bq_t *f) { f->x1 = f->x2 = f->y1 = f->y2 = f->e = 0; }
 
 /* ---------------------------------------------------------------- pitch: inc x 2^(cents / 1200) */
 static uint32_t pitch_scale(uint32_t inc, int32_t cents8) { /* cents Q8 */
-  int32_t o16 = (int32_t)(((int64_t)cents8 * 13981) >> 16);    /* octaves Q16 */
+  int32_t o16 = (int32_t)(((int64_t)cents8 * 13981) >> 16); /* octaves Q16 */
   int oct = o16 >> 16;
   uint32_t fr = (uint32_t)o16 & 0xFFFF, i = fr >> 8, f = fr & 255;
   uint32_t m = P8_EXP2[i] + (uint32_t)(((uint64_t)(P8_EXP2[i + 1] - P8_EXP2[i]) * f) >> 8);
@@ -93,7 +95,8 @@ int p8_fold_key(int n) {
 /* ---------------------------------------------------------------- DEG: the CPU's envelopes (integer, as the unit) */
 static int deg_lvl(int v) {
   v = clampi(v, 0, 31);
-  return v <= 24 ? 8 * v : v < 31 ? 192 + 9 * (v - 24) : 254;
+  return v <= 24 ? 8 * v : v < 31 ? 192 + 9 * (v - 24)
+                                  : 254;
 }
 static int deg_rate(int v) {
   static const int8_t slow[7] = {2, 3, 4, 5, 6, 8, 10};
@@ -257,10 +260,10 @@ typedef struct {
   int32_t onT, offT; /* samples to the CPU's key events, -1 none */
   int ckey;
   uint32_t cver;
-  int8_t sh[2][4]; /* footage: log2 of its ratio to 16' after the fold */
-  int32_t g[2][4]; /* footage gain, Q24 (0 off) */
-  uint8_t n16[2];  /* the 16' note (dips) */
-  int32_t pmc[2];  /* spread / drift / unison detune, cents Q8 */
+  int8_t sh[2][4];          /* footage: log2 of its ratio to 16' after the fold */
+  int32_t g[2][4];          /* footage gain, Q24 (0 off) */
+  uint8_t n16[2];           /* the 16' note (dips) */
+  int32_t pmc[2];           /* spread / drift / unison detune, cents Q8 */
   int32_t pan, ug, det, gl; /* pan Q16, unison gain Q24, detune cents Q8, portamento offset cents Q8 */
 } voice_t;
 
@@ -303,11 +306,11 @@ static struct {
   degtab_t degTab[3];
   int32_t degPh; /* Q8 samples */
   int32_t lvCur[2];
-  int32_t resonanceTarget; /* Q24 */
+  int32_t resonanceTarget;          /* Q24 */
   int32_t bendTarget, bendCur, a4c; /* cents Q8 */
   int joyDco;
   mg_t mg1, mg2, vmg1[8], vmg2[8];
-  int32_t clkC, mg1C[2], ampMod;          /* cents Q8, Q24 */
+  int32_t clkC, mg1C[2], ampMod;         /* cents Q8, Q24 */
   int32_t vClkC[8], vPmC[8][2], vAmp[8]; /* per-voice MG (POLY type, POLY mode) */
   int tempo;                             /* BPM x 100 */
   uint32_t syncTicks;
@@ -330,7 +333,8 @@ static struct {
 
 static int mgPerVoice(void) { return E.vc.type == 1 && E.vc.mode == 0; }
 static int chainOf(int i) { return E.vc.type ? i : (E.vc.mode == 2 && E.vc.uwid > 0 ? (i & 1) : 0); }
-static int uniN(void) { return E.vc.mode == 1 ? 1 : E.vc.mode == 2 ? clampi(E.vc.unin, 1, E.nv) : E.nv; }
+static int uniN(void) { return E.vc.mode == 1 ? 1 : E.vc.mode == 2 ? clampi(E.vc.unin, 1, E.nv)
+                                                                   : E.nv; }
 
 /* ---------------------------------------------------------------- MG helpers (one control step = P8_CR samples) */
 static void delayKey(mg_t *m, int steps, int soft) {
@@ -392,7 +396,7 @@ static int32_t mgWave(const mg_t *m, int wave) { /* the wave at the MG's phase, 
       return m->sh;
     default:
       return p < ONE24 / 4 ? 4 * p : p < 3 * (ONE24 / 4) ? 2 * ONE24 - 4 * p
-                                                          : 4 * p - 4 * ONE24;
+                                                         : 4 * p - 4 * ONE24;
   }
 }
 static int32_t mgStep(mg_t *m, int freq, int sync, int wave) { /* one control step, the raw wave */
@@ -437,7 +441,8 @@ void p8_clock_tick(uint32_t ticks) { /* host clock position: synced MGs follow i
 static uint32_t base_inc(int key, int c) { /* 16' step at A4 = 440, no detune */
   int k = clampi(key + (c == 1 ? E.p.interval : 0), 0, 127), oct = clampi(E.p.oct[c], 0, 2);
   uint32_t inc = P8_INC16[k];
-  return oct == 0 ? inc >> 1 : oct == 2 ? inc << 1 : inc;
+  return oct == 0 ? inc >> 1 : oct == 2 ? inc << 1
+                                        : inc;
 }
 static void cache(voice_t *v) {
   for (int c = 0; c < 2; c++) {
@@ -527,7 +532,8 @@ static int32_t cutTarget(int j) { /* Q16 cutoff steps */
     k = hi;
   }
   /* KBD follows the highest held key; half: floor(d / 2) + 0.5, d = key - C6 */
-  int32_t off = E.p.kbd == 2 ? (k - 60) * ONE16 : E.p.kbd == 1 ? (((k - 84) >> 1) * ONE16 + ONE16 / 2) : 0;
+  int32_t off = E.p.kbd == 2 ? (k - 60) * ONE16 : E.p.kbd == 1 ? (((k - 84) >> 1) * ONE16 + ONE16 / 2)
+                                                               : 0;
   int32_t eg = m16(P8_EG3K[E.p.egPol ? 1 : 0][clampi(E.p.egInt, 0, 15)], C->e3v);
   int32_t t = E.p.cutoff * ONE16 + off + eg + m24(P8_MG_VCF_STEP, mgVcfOf(j));
   return t < P8_VCF_CMIN ? P8_VCF_CMIN : t;
@@ -1069,7 +1075,7 @@ static void control(void) {
   for (int j = 0; j < E.nChains; j++) {
     E.chains[j].cutTgt = cutTarget(j);
   }
-  { /* chorus compander: wet falls by CH_EXP dB per dB below CH_TH of the input envelope */
+  {                                /* chorus compander: wet falls by CH_EXP dB per dB below CH_TH of the input envelope */
     int32_t env = E.chEnv, l2 = 0; /* log2(env) Q8, env Q24 */
     if (env <= 0) {
       l2 = -30 * 256;
@@ -1252,7 +1258,7 @@ static int32_t dipSum(chain_t *C) {
     if (d->t >= 0) {
       const int fr = d->t & 255;
       int32_t ts = idx >= P8_DIP_TZ ? d->ts : idx == P8_DIP_TZ - 1 ? 4096 + (((d->ts - 4096) * fr) >> 8)
-                                                                  : 4096;
+                                                                   : 4096;
       int32_t k = P8_DIPK[idx] + (((P8_DIPK[idx + 1] - P8_DIPK[idx]) * fr) >> 8); /* Q14 */
       x += (int32_t)(((int64_t)d->amp * ts * k) >> 26);
     }
@@ -1298,7 +1304,7 @@ static int32_t vcf(chain_t *C, int32_t x) {
     }
     const int32_t num = (int32_t)(((int64_t)cascade * x + stateSum) >> 30);
     const uint32_t den = (uint32_t)ONE16 + (uint32_t)(((int64_t)feedback * cascade) >> 38); /* Q16, 1..4 */
-    const uint32_t rec = 0xFFFFFFFFu / den;                                                  /* Q16 */
+    const uint32_t rec = 0xFFFFFFFFu / den;                                                 /* Q16 */
     const int32_t last = (int32_t)(((int64_t)num * rec) >> 16);
     output = x - m24(feedback, last);
     for (int i = 0; i < 4; ++i) {
@@ -1334,7 +1340,7 @@ static void chorusTick(int32_t *y, int32_t yR, int32_t *outR) {
   E.chPh += P8_CH_INC;
   const int32_t p = (int32_t)(E.chPh >> 8);
   const int32_t tri = p < ONE24 / 4 ? 4 * p : p < 3 * (ONE24 / 4) ? 2 * ONE24 - 4 * p
-                                                                   : 4 * p - 4 * ONE24;
+                                                                  : 4 * p - 4 * ONE24;
   const int32_t d = P8_CH_DLY + m24(P8_CH_DEPTH, tri); /* samples Q16 */
   int32_t rp = (E.chPos << 16) - d;
   if (rp < 0) {

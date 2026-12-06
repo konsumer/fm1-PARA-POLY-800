@@ -213,7 +213,13 @@ const("P8_FS", int(FS))
 const("P8_CR", CR, "control rate: every 16 samples")
 
 # ---- pitch
-table("uint32_t", "P8_INC16", [q(note_freq_8ft(k, 440.0) / 2 / FS * 2**32, 1) for k in range(128)], "16' phase step per sample (2^32 = a cycle), DCO octave MID, A4 = 440 Hz: MSM5232 dividers", per=6)
+table(
+  "uint32_t",
+  "P8_INC16",
+  [q(note_freq_8ft(k, 440.0) / 2 / FS * 2**32, 1) for k in range(128)],
+  "16' phase step per sample (2^32 = a cycle), DCO octave MID, A4 = 440 Hz: MSM5232 dividers",
+  per=6,
+)
 table("int16_t", "P8_A4C", [q(1200 * math.log2((4150 + i) / 10 / 440.0), 16) for i in range(501)], "master tune 415.0..465.0 Hz -> cents x 16")
 table("uint32_t", "P8_EXP2", [q(2.0 ** (i / 256), Q30) for i in range(257)], "2^(i/256), Q30")
 table("int32_t", "P8_DETC", [q(1200 * math.log2(detune_factor(k)), 256) for k in range(4)], "DCO2 detune (pulse removal) as cents, Q8")
@@ -235,7 +241,25 @@ const("P8_A_LVL", q(1 - math.exp(-CR / (0.005 * FS)), Q30), "level smoothing (5 
 const("P8_A_BEND", q(1 - math.exp(-CR / (BEND_TAU * FS)), Q30), "bend CV smoothing per control step, Q30")
 const("P8_PED", q(EPS_LOW / (1 - EPS_LOW), Q24), "note-on pedestal, Q24")
 const("P8_CUBIC", q(CUBIC, Q24), "after the level control, Q24")
-table("int32_t", "P8_FGAIN", [[[[[q((2 * 10 ** (((GAIN_SAW if w else GAIN_SQ)[g][f] + CH_DEV[g][ch][f] + (BUS_SAW if w else BUS_SQ)[f][n]) / 20)), Q24) for n in range(5)] for f in range(4)] for ch in range(4)] for g in range(2)] for w in range(2)], "footage gain (unipolar swing) [wave][group][channel][footage][footages on], Q24", per=5)
+table(
+  "int32_t",
+  "P8_FGAIN",
+  [
+    [
+      [
+        [
+          [q((2 * 10 ** (((GAIN_SAW if w else GAIN_SQ)[g][f] + CH_DEV[g][ch][f] + (BUS_SAW if w else BUS_SQ)[f][n]) / 20)), Q24) for n in range(5)]
+          for f in range(4)
+        ]
+        for ch in range(4)
+      ]
+      for g in range(2)
+    ]
+    for w in range(2)
+  ],
+  "footage gain (unipolar swing) [wave][group][channel][footage][footages on], Q24",
+  per=5,
+)
 table("int32_t", "P8_LINEQ", [q(LINE_Q[0], Q24), q(LINE_Q[1], Q24)], "square law of the high-passed footage lines [square, saw], Q24")
 
 # ---- BLEP
@@ -288,7 +312,9 @@ def f16_of(n):
 
 
 table("int32_t", "P8_DIPAMP", [q(DIP_AMP * (max(f16_of(n), 1.0) / DIP_AMP_F0) ** DIP_AMP_EXP, Q24) for n in range(128)], "dip amplitude by the 16' note, Q24")
-table("int32_t", "P8_DIPTS", [q((min(max(f16_of(n), 1.0), 518.0) / DIP_TAIL_F0) ** DIP_TAIL_EXP, 4096) for n in range(128)], "dip tail scale by the 16' note, Q12")
+table(
+  "int32_t", "P8_DIPTS", [q((min(max(f16_of(n), 1.0), 518.0) / DIP_TAIL_F0) ** DIP_TAIL_EXP, 4096) for n in range(128)], "dip tail scale by the 16' note, Q12"
+)
 
 # ---- VCF
 CUT_LO, CUT_STEPS = -19, 8

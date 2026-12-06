@@ -4,6 +4,50 @@ Firmware for the M-VAVE FM-1, made with [foma](https://github.com/konsumer/foma)
 
 Try it in the browser, and install it on the FM-1 from Chrome or Edge: <https://konsumer.github.io/fm1-PARA-POLY-800/>
 
+[PARA/POLY-800](https://github.com/mtzvfilm/PARA-POLY-800) by mtzvfilm, an 8-voice synth modelled on measurements of a
+Korg Poly-800, on the FM-1: its engine (DCOs with the MSM5232's dividers and footages, the CPU envelopes DEG1-3, the
+NJM2069 VCF, MG, noise, chorus) and the EX extensions (mono / unison, true poly filters, portamento, spread and drift,
+a second MG, delay, reverb), with its two factory banks.
+
+## Playing it
+
+Every page has six controls: **KNOB1-4** and, on the left, **SELECT** and **ALGORITHM** (the screen shows which is
+which). A section button jumps to its page; pressed again, to that section's next page.
+
+| Button | Page         | KNOB1                      | KNOB2                | KNOB3     | KNOB4          | SELECT      | ALGORITHM   |
+| ------ | ------------ | -------------------------- | -------------------- | --------- | -------------- | ----------- | ----------- |
+| HOME   | PANEL        | cutoff                     | res                  | EG int    | MG→DCO         | chorus      | voice mode  |
+| SEL    | DCO1, DCO2   | 16'                        | 8'                   | 4'        | 2'             | octave      | wave        |
+|        | MIX          | DCO1 lvl                   | DCO2 lvl             | noise     | whole / double | interval    | detune      |
+| EDIT   | VCF          | cutoff                     | res                  | EG int    | kbd track      | EG polarity | trigger     |
+| ENV    | DEG1-3       | attack                     | decay                | break     | slope          | sustain     | release     |
+| LFO    | MG           | freq                       | delay                | DCO       | VCF            | sync        |             |
+|        | MG1, MG1 DEP | freq, DCO1                 | delay, DCO2          | wave, VCF | sync, amp      |             |             |
+| GLO    | VOICE        | mode                       | filter (para / poly) | porta     | spread         | drift       | preset gain |
+|        | UNISON       | voices                     | detune               | width     |                | master tune | tempo       |
+| FX     | DELAY        | off / tape / BBD / digital | time                 | feedback  | tone           | mix         | chorus      |
+|        | REVERB       | off / plate / hall / cloud | size                 | pre-delay | damping        | mix         | shimmer     |
+
+- **PRESETS**: A11-A88 (PARA/POLY-800's bank), B11-B88 (the EX bank), U11-U88 (yours). **SAVE**, PRESETS to pick a
+  U slot, **SAVE** again to store; any other button cancels.
+- **OCT- / OCT+**: the keyboard's octave. **ARP**: hold (a sustain pedal).
+- **MIDI in** (USB, TRS), as the original: notes on any channel, pitch bend (the Poly-800's measured curve), CC1
+  (joystick: MG→DCO), CC64 sustain, CC120 all sound off, CC123 all notes off. A MIDI clock drives synced MGs; without
+  one they follow the tempo on the UNISON page. The keys go out over USB MIDI.
+- The VOICE page shows the CPU load of the sound (POLY filter, 8 voices, delay and reverb is the heaviest case).
+
+## The port
+
+The FM-1 has no FPU, so the engine is fixed point. `tools/p800/gen_tables.py` runs the original's formulas and measured
+constants once and writes `src/p800_tables.h`; `tools/p800/gen_presets.py` writes the factory banks. Against the
+original engine, a held note of every factory sound is within a few tenths of a dB in level and spectrum (sounds
+with S&H or strong drift differ by their random sequence). What differs, for the chip:
+
+- 44.1 kHz instead of 2x oversampling (band-limited edges at their exact sub-sample time, 8 zero crossings)
+- pitch, MGs and levels every 16 samples; the sub-microsecond edge timing (16' lead, duty) is left out
+- delay and reverb at half rate on 16-bit lines, the delay up to 1 s (the original 2 s; no factory sound uses more
+  than 0.72 s)
+
 ## Develop
 
 Only Docker is needed:

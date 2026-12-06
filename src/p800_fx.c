@@ -15,7 +15,8 @@
 static inline int32_t m30(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 30); }
 static inline int32_t m24(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 24); }
 static inline int32_t m16(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 16); }
-static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi
+                                                                              : x; }
 static inline int32_t sin24(uint32_t ph) { return sine(ph) << 9; }
 
 /* ---------------------------------------------------------------- lines: 16-bit, Q14 (+-2 full scale) */
@@ -33,7 +34,8 @@ static void line_init(line_t *l, int16_t **pool, int n) {
 static void line_clear(line_t *l) { l->w = l->filled = 0; }
 static inline void line_push(line_t *l, int32_t x) { /* x Q24 */
   int32_t s = x >> 10;
-  l->b[l->w] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+  l->b[l->w] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768
+                                                        : s);
   if (++l->w == l->n) {
     l->w = 0;
   }
@@ -64,10 +66,10 @@ static inline int32_t line_tap(const line_t *l, int32_t d) { /* d samples back, 
 
 /* ---------------------------------------------------------------- the memory */
 #define RV_K26 (P8_RV_K * 26 / 10) /* room for size scaling up to 2.6, Q16 */
-#define RV_LEN(base, pad) ((int)(((int64_t)(base) * RV_K26) >> 16) + (pad))
+#define RV_LEN(base, pad) ((int)(((int64_t)(base)*RV_K26) >> 16) + (pad))
 #define DL_N (P8_DL_MAX + P8_FS2 / 50 + 64)
-#define RV_N (RV_LEN(142, 8) + RV_LEN(107, 8) + RV_LEN(379, 8) + RV_LEN(277, 8) + RV_LEN(672, 256) + RV_LEN(908, 256) + \
-              RV_LEN(4453, 8) + RV_LEN(4217, 8) + RV_LEN(1800, 8) + RV_LEN(2656, 8) + RV_LEN(3720, 8) + RV_LEN(3163, 8) +  \
+#define RV_N (RV_LEN(142, 8) + RV_LEN(107, 8) + RV_LEN(379, 8) + RV_LEN(277, 8) + RV_LEN(672, 256) + RV_LEN(908, 256) +   \
+              RV_LEN(4453, 8) + RV_LEN(4217, 8) + RV_LEN(1800, 8) + RV_LEN(2656, 8) + RV_LEN(3720, 8) + RV_LEN(3163, 8) + \
               P8_FS2 / 4 + 8 + P8_FS2 / 5)
 static int16_t mem[2 * DL_N + RV_N] POOL;
 
@@ -99,7 +101,7 @@ static int32_t apf(line_t *l, int32_t d, int32_t x, int32_t g) {
 }
 /* in: mono Q24; preN samples Q8; f = rate / 29761 x scale, Q16; decay, damp Q24; modD Q8 samples; modInc phase step */
 static void tank_process(int32_t in, int32_t preN, int32_t f, int32_t decay, int32_t damp, int32_t modD, uint32_t modInc, int32_t shim, int32_t *outL, int32_t *outR) {
-#define D(base) ((int32_t)(((int64_t)(base) * f) >> 8))
+#define D(base) ((int32_t)(((int64_t)(base)*f) >> 8))
   line_push(&T.pre, in);
   const int32_t x0 = preN <= 256 ? in : line_tap(&T.pre, preN > 768 ? preN : 768);
   int32_t x = preN < 768 ? in + m24(x0 - in, clampi((preN - 256) << 15, 0, ONE24)) : x0;
@@ -171,11 +173,11 @@ static struct {
   int activeDelay, activeReverb, lastDelay, lastReverb;
   int32_t delayGate, reverbGate, delayTarget, delayCurrent; /* Q24, Q24, Q8 samples */
   uint32_t wowPhase, flutterPhase;
-  int half;                     /* half-rate phase */
-  int32_t inL, inR;             /* the pair's input (sum) */
-  int32_t dlPrev[2], dlNow[2];  /* the delay's wet, last two half-rate outputs */
-  int32_t rvPrev[2], rvNow[2];  /* the reverb's wet */
-  int32_t rvIn, rvDry, rvWet;   /* reverb input (sum of the pair), dry and wet gains Q24 */
+  int half;                    /* half-rate phase */
+  int32_t inL, inR;            /* the pair's input (sum) */
+  int32_t dlPrev[2], dlNow[2]; /* the delay's wet, last two half-rate outputs */
+  int32_t rvPrev[2], rvNow[2]; /* the reverb's wet */
+  int32_t rvIn, rvDry, rvWet;  /* reverb input (sum of the pair), dry and wet gains Q24 */
 } F;
 
 static int32_t normalized(int i) { return (int32_t)((int64_t)F.p[i] * ONE24 / 99); } /* 0..99 -> Q24 */
@@ -203,7 +205,7 @@ void p8fx_set(int index, int value) {
     return;
   }
   value = (index == DelayOn || index == ReverbOn) ? clampi(value, 0, 1) : (index == DelayType || index == ReverbType) ? clampi(value, 0, 2)
-                                                                                                                       : clampi(value, 0, 99);
+                                                                                                                      : clampi(value, 0, 99);
   if (F.p[index] == value) {
     return;
   }
@@ -322,7 +324,7 @@ static void process_reverb(int32_t mono, int32_t *wl, int32_t *wr) {
   const int32_t mix = m24(F.reverbGate, ramp(ReverbMix, normalized(ReverbMix)));
   const int32_t shim = ramp(ReverbShimmer, type == 2 ? normalized(ReverbShimmer) : 0);
   const int32_t pre = m24(ramp(ReverbPredelay, normalized(ReverbPredelay)), (P8_FS2 / 5) << 8); /* x 0.2 s, Q8 */
-  int32_t scale, decay, damping;                                                              /* Q24 */
+  int32_t scale, decay, damping;                                                                /* Q24 */
   if (type == 0) {
     scale = 9227469 + m24(7549747, size), decay = 7549747 + m24(7549747, size), damping = 838861;
   } else if (type == 1) {
@@ -331,8 +333,8 @@ static void process_reverb(int32_t mono, int32_t *wl, int32_t *wr) {
     scale = 23488102 + m24(20132659, size), decay = 12582912 + m24(3690988, size), damping = 5033165;
   }
   damping = clampi(damping + m24(10066330, damp), 0, 15435039); /* + 0.6 damp, <= 0.92 */
-  const int32_t f = m24(P8_RV_K, scale);                         /* Q16 */
-  const int32_t modD = (type == 2 ? 24 : 8) * P8_RV_K >> 8;      /* samples Q8 */
+  const int32_t f = m24(P8_RV_K, scale);                        /* Q16 */
+  const int32_t modD = (type == 2 ? 24 : 8) * P8_RV_K >> 8;     /* samples Q8 */
   const uint32_t modInc = type == 2 ? 0xFFFFFFFFu / (P8_FS2 * 2) : 0xFFFFFFFFu / P8_FS2;
   int32_t l, r;
   tank_process(mono, pre, f, decay, damping, modD, modInc, shim, &l, &r);

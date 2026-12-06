@@ -47,83 +47,83 @@ typedef struct {
 } param_t;
 
 static const param_t PARAMS[P8_NV] = {
-  {41, "CUTOFF", 0, 99, 99, 0},
-  {42, "RES", 0, 15, 0, 0},
-  {48, "CHORUS", 0, 1, 0, SWITCH},
-  {11, "OCTAVE", 0, 2, 1, OCTAVE},
-  {12, "WAVE", 0, 1, 0, WAVE},
-  {13, "16'", 0, 1, 0, SWITCH},
-  {14, "8'", 0, 1, 1, SWITCH},
-  {15, "4'", 0, 1, 0, SWITCH},
-  {16, "2'", 0, 1, 0, SWITCH},
-  {17, "DCO1 LV", 0, 31, 31, 0},
-  {21, "OCTAVE", 0, 2, 1, OCTAVE},
-  {22, "WAVE", 0, 1, 0, WAVE},
-  {23, "16'", 0, 1, 0, SWITCH},
-  {24, "8'", 0, 1, 1, SWITCH},
-  {25, "4'", 0, 1, 0, SWITCH},
-  {26, "2'", 0, 1, 0, SWITCH},
-  {27, "DCO2 LV", 0, 31, 31, 0},
-  {18, "DCO", 0, 1, 0, DCOMODE},
-  {31, "INTERVAL", 0, 12, 0, 0},
-  {32, "DETUNE", 0, 3, 0, 0},
-  {33, "NOISE", 0, 15, 0, 0},
-  {43, "KBD TRK", 0, 2, 0, TRACK},
-  {44, "EG POL", 0, 1, 0, POLARITY},
-  {45, "EG INT", 0, 15, 0, 0},
-  {46, "TRIGGER", 0, 1, 1, TRIGGER},
-  {81, "FREQ", 0, 15, 0, 0},
-  {82, "DELAY", 0, 15, 0, 0},
-  {83, "DCO", 0, 15, 0, 0},
-  {84, "VCF", 0, 15, 0, 0},
-  {51, "ATTACK", 0, 31, 0, 0},
-  {52, "DECAY", 0, 31, 31, 0},
-  {53, "BREAK", 0, 31, 31, 0},
-  {54, "SLOPE", 0, 31, 31, 0},
-  {55, "SUSTAIN", 0, 31, 31, 0},
-  {56, "RELEASE", 0, 31, 0, 0},
-  {61, "ATTACK", 0, 31, 0, 0},
-  {62, "DECAY", 0, 31, 31, 0},
-  {63, "BREAK", 0, 31, 31, 0},
-  {64, "SLOPE", 0, 31, 31, 0},
-  {65, "SUSTAIN", 0, 31, 31, 0},
-  {66, "RELEASE", 0, 31, 0, 0},
-  {71, "ATTACK", 0, 31, 0, 0},
-  {72, "DECAY", 0, 31, 31, 0},
-  {73, "BREAK", 0, 31, 31, 0},
-  {74, "SLOPE", 0, 31, 31, 0},
-  {75, "SUSTAIN", 0, 31, 31, 0},
-  {76, "RELEASE", 0, 31, 0, 0},
-  {100, "DELAY", 0, 1, 0, SWITCH},
-  {101, "TYPE", 0, 2, 0, 0},
-  {102, "TIME", 0, 99, 39, 0},
-  {103, "FDBK", 0, 99, 35, 0},
-  {104, "TONE", 0, 99, 50, 0},
-  {105, "MIX", 0, 99, 25, 0},
-  {110, "REVERB", 0, 1, 0, SWITCH},
-  {111, "TYPE", 0, 2, 1, 0},
-  {112, "SIZE", 0, 99, 55, 0},
-  {113, "PRE-DLY", 0, 99, 15, 0},
-  {114, "DAMP", 0, 99, 40, 0},
-  {115, "MIX", 0, 99, 25, 0},
-  {116, "SHIMMER", 0, 99, 0, 0},
-  {120, "MODE", 0, 2, 0, VMODE},
-  {121, "FILTER", 0, 1, 0, VFILTER},
-  {122, "SPREAD", 0, 10, 0, 0},
-  {123, "DRIFT", 0, 10, 1, 0},
-  {124, "PORTA", 0, 10, 0, 0},
-  {125, "VOICES", 2, 8, 8, 0},
-  {126, "DETUNE", 0, 10, 3, 0},
-  {127, "WIDTH", 0, 10, 5, 0},
-  {128, "SYNC", 0, 1, 0, SWITCH},
-  {129, "SYNC", 0, 1, 0, SWITCH},
-  {130, "WAVE", 0, 4, 0, LFOWAVE},
-  {131, "FREQ", 0, 15, 6, 0},
-  {132, "DELAY", 0, 15, 0, 0},
-  {133, "DCO1", 0, 15, 0, 0},
-  {134, "DCO2", 0, 15, 0, 0},
-  {135, "VCF", 0, 15, 0, 0},
-  {136, "AMP", 0, 15, 0, 0},
+    {41, "CUTOFF", 0, 99, 99, 0},
+    {42, "RES", 0, 15, 0, 0},
+    {48, "CHORUS", 0, 1, 0, SWITCH},
+    {11, "OCTAVE", 0, 2, 1, OCTAVE},
+    {12, "WAVE", 0, 1, 0, WAVE},
+    {13, "16'", 0, 1, 0, SWITCH},
+    {14, "8'", 0, 1, 1, SWITCH},
+    {15, "4'", 0, 1, 0, SWITCH},
+    {16, "2'", 0, 1, 0, SWITCH},
+    {17, "DCO1 LV", 0, 31, 31, 0},
+    {21, "OCTAVE", 0, 2, 1, OCTAVE},
+    {22, "WAVE", 0, 1, 0, WAVE},
+    {23, "16'", 0, 1, 0, SWITCH},
+    {24, "8'", 0, 1, 1, SWITCH},
+    {25, "4'", 0, 1, 0, SWITCH},
+    {26, "2'", 0, 1, 0, SWITCH},
+    {27, "DCO2 LV", 0, 31, 31, 0},
+    {18, "DCO", 0, 1, 0, DCOMODE},
+    {31, "INTERVAL", 0, 12, 0, 0},
+    {32, "DETUNE", 0, 3, 0, 0},
+    {33, "NOISE", 0, 15, 0, 0},
+    {43, "KBD TRK", 0, 2, 0, TRACK},
+    {44, "EG POL", 0, 1, 0, POLARITY},
+    {45, "EG INT", 0, 15, 0, 0},
+    {46, "TRIGGER", 0, 1, 1, TRIGGER},
+    {81, "FREQ", 0, 15, 0, 0},
+    {82, "DELAY", 0, 15, 0, 0},
+    {83, "DCO", 0, 15, 0, 0},
+    {84, "VCF", 0, 15, 0, 0},
+    {51, "ATTACK", 0, 31, 0, 0},
+    {52, "DECAY", 0, 31, 31, 0},
+    {53, "BREAK", 0, 31, 31, 0},
+    {54, "SLOPE", 0, 31, 31, 0},
+    {55, "SUSTAIN", 0, 31, 31, 0},
+    {56, "RELEASE", 0, 31, 0, 0},
+    {61, "ATTACK", 0, 31, 0, 0},
+    {62, "DECAY", 0, 31, 31, 0},
+    {63, "BREAK", 0, 31, 31, 0},
+    {64, "SLOPE", 0, 31, 31, 0},
+    {65, "SUSTAIN", 0, 31, 31, 0},
+    {66, "RELEASE", 0, 31, 0, 0},
+    {71, "ATTACK", 0, 31, 0, 0},
+    {72, "DECAY", 0, 31, 31, 0},
+    {73, "BREAK", 0, 31, 31, 0},
+    {74, "SLOPE", 0, 31, 31, 0},
+    {75, "SUSTAIN", 0, 31, 31, 0},
+    {76, "RELEASE", 0, 31, 0, 0},
+    {100, "DELAY", 0, 1, 0, SWITCH},
+    {101, "TYPE", 0, 2, 0, 0},
+    {102, "TIME", 0, 99, 39, 0},
+    {103, "FDBK", 0, 99, 35, 0},
+    {104, "TONE", 0, 99, 50, 0},
+    {105, "MIX", 0, 99, 25, 0},
+    {110, "REVERB", 0, 1, 0, SWITCH},
+    {111, "TYPE", 0, 2, 1, 0},
+    {112, "SIZE", 0, 99, 55, 0},
+    {113, "PRE-DLY", 0, 99, 15, 0},
+    {114, "DAMP", 0, 99, 40, 0},
+    {115, "MIX", 0, 99, 25, 0},
+    {116, "SHIMMER", 0, 99, 0, 0},
+    {120, "MODE", 0, 2, 0, VMODE},
+    {121, "FILTER", 0, 1, 0, VFILTER},
+    {122, "SPREAD", 0, 10, 0, 0},
+    {123, "DRIFT", 0, 10, 1, 0},
+    {124, "PORTA", 0, 10, 0, 0},
+    {125, "VOICES", 2, 8, 8, 0},
+    {126, "DETUNE", 0, 10, 3, 0},
+    {127, "WIDTH", 0, 10, 5, 0},
+    {128, "SYNC", 0, 1, 0, SWITCH},
+    {129, "SYNC", 0, 1, 0, SWITCH},
+    {130, "WAVE", 0, 4, 0, LFOWAVE},
+    {131, "FREQ", 0, 15, 6, 0},
+    {132, "DELAY", 0, 15, 0, 0},
+    {133, "DCO1", 0, 15, 0, 0},
+    {134, "DCO2", 0, 15, 0, 0},
+    {135, "VCF", 0, 15, 0, 0},
+    {136, "AMP", 0, 15, 0, 0},
 };
 /* controls that are not one patch value */
 enum { V_NONE = 0xFF,
@@ -148,21 +148,21 @@ typedef struct {
   uint8_t c[6]; /* KNOB1-4, SELECT, ALGORITHM */
 } page_t;
 static const page_t PAGES[] = {
-  {SEC_HOME, "PANEL", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_MG_DCO, P8_P_CHORUS, P8_P_V_MODE}},
-  {SEC_DCO, "DCO1", {P8_P_DCO1_16, P8_P_DCO1_8, P8_P_DCO1_4, P8_P_DCO1_2, P8_P_DCO1_OCT, P8_P_DCO1_WAVE}},
-  {SEC_DCO, "DCO2", {P8_P_DCO2_16, P8_P_DCO2_8, P8_P_DCO2_4, P8_P_DCO2_2, P8_P_DCO2_OCT, P8_P_DCO2_WAVE}},
-  {SEC_DCO, "MIX", {P8_P_DCO1_LEVEL, P8_P_DCO2_LEVEL, P8_P_NOISE, P8_P_DOUBLE, P8_P_INTERVAL, P8_P_DETUNE}},
-  {SEC_VCF, "VCF", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_KBD, P8_P_EG_POL, P8_P_EG_TRIG}},
-  {SEC_ENV, "DEG1", {P8_P_DEG1, P8_P_DEG1 + 1, P8_P_DEG1 + 2, P8_P_DEG1 + 3, P8_P_DEG1 + 4, P8_P_DEG1 + 5}},
-  {SEC_ENV, "DEG2", {P8_P_DEG2, P8_P_DEG2 + 1, P8_P_DEG2 + 2, P8_P_DEG2 + 3, P8_P_DEG2 + 4, P8_P_DEG2 + 5}},
-  {SEC_ENV, "DEG3", {P8_P_DEG3, P8_P_DEG3 + 1, P8_P_DEG3 + 2, P8_P_DEG3 + 3, P8_P_DEG3 + 4, P8_P_DEG3 + 5}},
-  {SEC_LFO, "MG", {P8_P_MG_FREQ, P8_P_MG_DELAY, P8_P_MG_DCO, P8_P_MG_VCF, P8_P_V_MGSYNC, V_NONE}},
-  {SEC_LFO, "MG1", {P8_P_V_MG1FREQ, P8_P_V_MG1DELAY, P8_P_V_MG1WAVE, P8_P_V_MG1SYNC, V_NONE, V_NONE}},
-  {SEC_LFO, "MG1 DEP", {P8_P_V_MG1DCO1, P8_P_V_MG1DCO2, P8_P_V_MG1VCF, P8_P_V_MG1AMP, V_NONE, V_NONE}},
-  {SEC_VOICE, "VOICE", {P8_P_V_MODE, P8_P_V_VCF, P8_P_V_PORTA, P8_P_V_SPREAD, P8_P_V_DRIFT, V_GAIN}},
-  {SEC_VOICE, "UNISON", {P8_P_V_UNIN, P8_P_V_UDET, P8_P_V_UWID, V_NONE, V_TUNE, V_TEMPO}},
-  {SEC_FX, "DELAY", {V_DELAY, P8_P_DL_TIME, P8_P_DL_FB, P8_P_DL_TONE, P8_P_DL_MIX, P8_P_CHORUS}},
-  {SEC_FX, "REVERB", {V_REVERB, P8_P_RV_SIZE, P8_P_RV_PRE, P8_P_RV_DAMP, P8_P_RV_MIX, P8_P_RV_SHIM}},
+    {SEC_HOME, "PANEL", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_MG_DCO, P8_P_CHORUS, P8_P_V_MODE}},
+    {SEC_DCO, "DCO1", {P8_P_DCO1_16, P8_P_DCO1_8, P8_P_DCO1_4, P8_P_DCO1_2, P8_P_DCO1_OCT, P8_P_DCO1_WAVE}},
+    {SEC_DCO, "DCO2", {P8_P_DCO2_16, P8_P_DCO2_8, P8_P_DCO2_4, P8_P_DCO2_2, P8_P_DCO2_OCT, P8_P_DCO2_WAVE}},
+    {SEC_DCO, "MIX", {P8_P_DCO1_LEVEL, P8_P_DCO2_LEVEL, P8_P_NOISE, P8_P_DOUBLE, P8_P_INTERVAL, P8_P_DETUNE}},
+    {SEC_VCF, "VCF", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_KBD, P8_P_EG_POL, P8_P_EG_TRIG}},
+    {SEC_ENV, "DEG1", {P8_P_DEG1, P8_P_DEG1 + 1, P8_P_DEG1 + 2, P8_P_DEG1 + 3, P8_P_DEG1 + 4, P8_P_DEG1 + 5}},
+    {SEC_ENV, "DEG2", {P8_P_DEG2, P8_P_DEG2 + 1, P8_P_DEG2 + 2, P8_P_DEG2 + 3, P8_P_DEG2 + 4, P8_P_DEG2 + 5}},
+    {SEC_ENV, "DEG3", {P8_P_DEG3, P8_P_DEG3 + 1, P8_P_DEG3 + 2, P8_P_DEG3 + 3, P8_P_DEG3 + 4, P8_P_DEG3 + 5}},
+    {SEC_LFO, "MG", {P8_P_MG_FREQ, P8_P_MG_DELAY, P8_P_MG_DCO, P8_P_MG_VCF, P8_P_V_MGSYNC, V_NONE}},
+    {SEC_LFO, "MG1", {P8_P_V_MG1FREQ, P8_P_V_MG1DELAY, P8_P_V_MG1WAVE, P8_P_V_MG1SYNC, V_NONE, V_NONE}},
+    {SEC_LFO, "MG1 DEP", {P8_P_V_MG1DCO1, P8_P_V_MG1DCO2, P8_P_V_MG1VCF, P8_P_V_MG1AMP, V_NONE, V_NONE}},
+    {SEC_VOICE, "VOICE", {P8_P_V_MODE, P8_P_V_VCF, P8_P_V_PORTA, P8_P_V_SPREAD, P8_P_V_DRIFT, V_GAIN}},
+    {SEC_VOICE, "UNISON", {P8_P_V_UNIN, P8_P_V_UDET, P8_P_V_UWID, V_NONE, V_TUNE, V_TEMPO}},
+    {SEC_FX, "DELAY", {V_DELAY, P8_P_DL_TIME, P8_P_DL_FB, P8_P_DL_TONE, P8_P_DL_MIX, P8_P_CHORUS}},
+    {SEC_FX, "REVERB", {V_REVERB, P8_P_RV_SIZE, P8_P_RV_PRE, P8_P_RV_DAMP, P8_P_RV_MIX, P8_P_RV_SHIM}},
 };
 #define NPAGES ((int)(sizeof PAGES / sizeof *PAGES))
 static const char *const SEC_NAME[SEC_N] = {"HOME", "DCO", "VCF", "ENV", "LFO", "VOICE", "FX"};
@@ -183,8 +183,8 @@ static struct {
 } S;
 
 static int page, secPage[SEC_N] = {0, 1, 4, 5, 8, 11, 13};
-static int saving = -1;       /* SAVE: the U slot it goes to, -1 not saving */
-static int browse = -1;       /* PRESETS turned: the program shown, loaded once it rests */
+static int saving = -1; /* SAVE: the U slot it goes to, -1 not saving */
+static int browse = -1; /* PRESETS turned: the program shown, loaded once it rests */
 static uint32_t browseAt, dirtyAt;
 static int dirty;
 
@@ -244,7 +244,9 @@ static volatile uint32_t cpuLoad; /* audio()'s share of the time, % x 10 */
 static volatile uint8_t beat;
 
 static int32_t db_gain(int db10) { /* 10^(dB / 20), Q24, -24..+6 dB (the original: at most +6) */
-  return P8_DBGAIN[(db10 < -240 ? -240 : db10 > 60 ? 60 : db10) + 240];
+  return P8_DBGAIN[(db10 < -240 ? -240 : db10 > 60 ? 60
+                                                   : db10) +
+                   240];
 }
 
 static void apply_patch_value(int slot) {
@@ -318,7 +320,7 @@ static void apply_events(void) {
   }
 }
 
-static int32_t soft_limit(int32_t x) { /* the original's output stage: linear to 0.74 FS, a tanh knee to 0.94 */
+static int32_t soft_limit(int32_t x) {         /* the original's output stage: linear to 0.74 FS, a tanh knee to 0.94 */
   const int32_t th = 12415140, span = 3355443; /* 0.74, 0.20 (Q24) */
   const int32_t a = x < 0 ? -x : x;
   if (a <= th) {
@@ -668,7 +670,8 @@ static int deg_x(int rate, int dist) { /* an envelope stage's width on screen: i
   static const uint8_t T[32] = {1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 22, 24, 26, 30, 34, 38, 42, 46, 52, 60};
   return dist ? T[rate & 31] * (dist + 64) / 320 + 1 : 0;
 }
-static int deg_lvl(int v) { return v <= 24 ? 8 * v : v < 31 ? 192 + 9 * (v - 24) : 254; }
+static int deg_lvl(int v) { return v <= 24 ? 8 * v : v < 31 ? 192 + 9 * (v - 24)
+                                                            : 254; }
 static void draw_visual(void) { /* y 182..239: the envelope (ENV), else the voices */
   rect(0, 182, SCREEN_W, 58, BLACK);
   const page_t *pg = &PAGES[page];
