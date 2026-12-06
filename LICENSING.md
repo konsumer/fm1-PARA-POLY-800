@@ -38,6 +38,14 @@ terms (FM-1 devices only), as `platform/mvave/LICENSE.md` and `platform/mvave/TH
 and `bridge.h` are foma's; `tools/mvpack.py` is a Python port of fm1_open's `sdk/Package.cs` (MIT, kagaimiq and
 M-VAVE).
 
+PARA-POLY-800: `src/`, `firmware.json`, and its changes to the rest, by its authors, on [foma](https://github.com/konsumer/foma).
+
+The synth engine (`src/p800.c`, `src/p800_fx.c`, `src/p800.h`), its generated tables and factory banks
+(`src/p800_tables.h`, `src/p800_presets.h`) and their generators (`tools/p800/`) are a port of
+[PARA/POLY-800](https://github.com/mtzvfilm/PARA-POLY-800) by mtzvfilm (DSP and measurements; the delay and reverb
+adapted from mtzvfilm's PRO8), GPL-3.0-or-later; `tools/p800/presets_native.js` is its `ui/presets_native.js` as is.
+Korg and Poly-800 are trademarks of Korg Inc.; neither project is affiliated with or endorsed by Korg.
+
 ## Third-party material
 
 | What                                                                                      | Licence     | Where                                           |

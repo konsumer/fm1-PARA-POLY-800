@@ -1,151 +1,737 @@
-/* Your firmware. Change anything; `./fm1 dev` rebuilds it and the emulator reloads on save.
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* PARA/POLY-800 for the FM-1: mtzvfilm's PARA/POLY-800 (a Korg Poly-800 modelled on measurements of a real unit, plus
+ * its EX extensions) on the M-VAVE FM-1.
  *
- *   keys        4 voices, also sent over USB-MIDI
- *   OCT- OCT+   the octave (kept in flash)
- *   PRESETS     the waveform: sine, triangle, saw, square
- *   KNOB1..4    a value each, 0..127, on the screen (yours to use)
- *   USB-MIDI    notes in play too (and the TRS jack's)
- *   PLAY        starts / stops a 120 BPM MIDI clock, sent over USB-MIDI; its light blinks on the beat
- *   USB audio   a computer playing to the FM-1 comes out of it
- *   Bluetooth   (the bluetooth option) BLE MIDI notes play too (and on "mvave", a phone playing to the FM-1 comes out of it)
- *
- * What you can call: platform/fm1.h. The rules (no float, keep audio() short): README.md. */
+ * Controls (every page has six controls: KNOB1-4 on the right, SELECT and ALGORITHM on the left):
+ *   HOME    PANEL       cutoff, resonance, EG intensity, MG -> DCO | chorus, voice mode
+ *   SEL     DCO1 DCO2   footages 16' 8' 4' 2' (turn right: on) | octave, waveform
+ *           MIX         DCO1 / DCO2 level, noise, WHOLE / DOUBLE | interval, detune
+ *   EDIT    VCF         cutoff, resonance, EG intensity, keyboard tracking | EG polarity, trigger
+ *   ENV     DEG1-3      attack, decay, break point, slope | sustain, release
+ *   LFO     MG          frequency, delay, DCO depth, VCF depth | sync
+ *           MG1 MG1 DEP the EX's second MG: frequency, delay, wave, sync; DCO1, DCO2, VCF, amplitude depths
+ *   GLO     VOICE       mode, filter (PARA / POLY), portamento, spread | drift, preset gain
+ *           UNISON      voices, detune, width | master tune, tempo (synced MGs, without a MIDI clock)
+ *   FX      DELAY       type (off, tape, BBD, digital), time, feedback, tone | mix, chorus
+ *           REVERB      type (off, plate, hall, cloud), size, pre-delay, damping | mix, shimmer
+ *   A section button jumps to its page; pressed again, to the section's next page.
+ *   PRESETS  the programs: A11-A88 (PARA/POLY-800), B11-B88 (EX), U11-U88 (yours). SAVE: PRESETS picks a U slot,
+ *            SAVE again stores the sound there, any other button cancels.
+ *   OCT- OCT+  the keyboard's octave. ARP: hold (as a sustain pedal).
+ * MIDI in (USB, TRS), as the original: notes (any channel), pitch bend, CC1 (joystick: MG -> DCO), CC64 (sustain),
+ * CC120 (all sound off), CC123 (all notes off); the MIDI clock drives synced MGs. The keys are sent out over USB. */
 #include "fm1.h"
+#include "p800.h"
+#include "p800_presets.h"
+#include "p800_tables.h"
 
-#define VOICES 4
+/* ---------------------------------------------------------------- parameters (the original's, same ids / ranges) */
+static const char *const SWITCH[] = {"OFF", "ON"};
+static const char *const OCTAVE[] = {"LOW", "MID", "HIGH"};
+static const char *const WAVE[] = {"SQU", "SAW"};
+static const char *const DCOMODE[] = {"WHOLE", "DOUBLE"};
+static const char *const TRACK[] = {"OFF", "HALF", "FULL"};
+static const char *const POLARITY[] = {"DOWN", "UP"};
+static const char *const TRIGGER[] = {"SINGLE", "MULTI"};
+static const char *const VMODE[] = {"POLY", "MONO", "UNISON"};
+static const char *const VFILTER[] = {"PARA", "POLY"};
+static const char *const LFOWAVE[] = {"TRI", "SQU", "SAW", "SINE", "S/H"};
+static const char *const DLTYPE[] = {"OFF", "TAPE", "BBD", "DIGI"};
+static const char *const RVTYPE[] = {"OFF", "PLATE", "HALL", "CLOUD"};
 
+typedef struct {
+  uint8_t id; /* the original's parameter number (the Poly-800's for the unit's own) */
+  const char *name;
+  int8_t min, max, def;
+  const char *const *labels;
+} param_t;
+
+static const param_t PARAMS[P8_NV] = {
+    {41, "CUTOFF", 0, 99, 99, 0},
+    {42, "RES", 0, 15, 0, 0},
+    {48, "CHORUS", 0, 1, 0, SWITCH},
+    {11, "OCTAVE", 0, 2, 1, OCTAVE},
+    {12, "WAVE", 0, 1, 0, WAVE},
+    {13, "16'", 0, 1, 0, SWITCH},
+    {14, "8'", 0, 1, 1, SWITCH},
+    {15, "4'", 0, 1, 0, SWITCH},
+    {16, "2'", 0, 1, 0, SWITCH},
+    {17, "DCO1 LV", 0, 31, 31, 0},
+    {21, "OCTAVE", 0, 2, 1, OCTAVE},
+    {22, "WAVE", 0, 1, 0, WAVE},
+    {23, "16'", 0, 1, 0, SWITCH},
+    {24, "8'", 0, 1, 1, SWITCH},
+    {25, "4'", 0, 1, 0, SWITCH},
+    {26, "2'", 0, 1, 0, SWITCH},
+    {27, "DCO2 LV", 0, 31, 31, 0},
+    {18, "DCO", 0, 1, 0, DCOMODE},
+    {31, "INTERVAL", 0, 12, 0, 0},
+    {32, "DETUNE", 0, 3, 0, 0},
+    {33, "NOISE", 0, 15, 0, 0},
+    {43, "KBD TRK", 0, 2, 0, TRACK},
+    {44, "EG POL", 0, 1, 0, POLARITY},
+    {45, "EG INT", 0, 15, 0, 0},
+    {46, "TRIGGER", 0, 1, 1, TRIGGER},
+    {81, "FREQ", 0, 15, 0, 0},
+    {82, "DELAY", 0, 15, 0, 0},
+    {83, "DCO", 0, 15, 0, 0},
+    {84, "VCF", 0, 15, 0, 0},
+    {51, "ATTACK", 0, 31, 0, 0},
+    {52, "DECAY", 0, 31, 31, 0},
+    {53, "BREAK", 0, 31, 31, 0},
+    {54, "SLOPE", 0, 31, 31, 0},
+    {55, "SUSTAIN", 0, 31, 31, 0},
+    {56, "RELEASE", 0, 31, 0, 0},
+    {61, "ATTACK", 0, 31, 0, 0},
+    {62, "DECAY", 0, 31, 31, 0},
+    {63, "BREAK", 0, 31, 31, 0},
+    {64, "SLOPE", 0, 31, 31, 0},
+    {65, "SUSTAIN", 0, 31, 31, 0},
+    {66, "RELEASE", 0, 31, 0, 0},
+    {71, "ATTACK", 0, 31, 0, 0},
+    {72, "DECAY", 0, 31, 31, 0},
+    {73, "BREAK", 0, 31, 31, 0},
+    {74, "SLOPE", 0, 31, 31, 0},
+    {75, "SUSTAIN", 0, 31, 31, 0},
+    {76, "RELEASE", 0, 31, 0, 0},
+    {100, "DELAY", 0, 1, 0, SWITCH},
+    {101, "TYPE", 0, 2, 0, 0},
+    {102, "TIME", 0, 99, 39, 0},
+    {103, "FDBK", 0, 99, 35, 0},
+    {104, "TONE", 0, 99, 50, 0},
+    {105, "MIX", 0, 99, 25, 0},
+    {110, "REVERB", 0, 1, 0, SWITCH},
+    {111, "TYPE", 0, 2, 1, 0},
+    {112, "SIZE", 0, 99, 55, 0},
+    {113, "PRE-DLY", 0, 99, 15, 0},
+    {114, "DAMP", 0, 99, 40, 0},
+    {115, "MIX", 0, 99, 25, 0},
+    {116, "SHIMMER", 0, 99, 0, 0},
+    {120, "MODE", 0, 2, 0, VMODE},
+    {121, "FILTER", 0, 1, 0, VFILTER},
+    {122, "SPREAD", 0, 10, 0, 0},
+    {123, "DRIFT", 0, 10, 1, 0},
+    {124, "PORTA", 0, 10, 0, 0},
+    {125, "VOICES", 2, 8, 8, 0},
+    {126, "DETUNE", 0, 10, 3, 0},
+    {127, "WIDTH", 0, 10, 5, 0},
+    {128, "SYNC", 0, 1, 0, SWITCH},
+    {129, "SYNC", 0, 1, 0, SWITCH},
+    {130, "WAVE", 0, 4, 0, LFOWAVE},
+    {131, "FREQ", 0, 15, 6, 0},
+    {132, "DELAY", 0, 15, 0, 0},
+    {133, "DCO1", 0, 15, 0, 0},
+    {134, "DCO2", 0, 15, 0, 0},
+    {135, "VCF", 0, 15, 0, 0},
+    {136, "AMP", 0, 15, 0, 0},
+};
+/* controls that are not one patch value */
+enum { V_NONE = 0xFF,
+       V_DELAY = 0xF0, /* delay on + type: OFF TAPE BBD DIGI */
+       V_REVERB,       /* reverb on + type */
+       V_GAIN,         /* preset gain, dB */
+       V_TUNE,         /* master tune (global) */
+       V_TEMPO };      /* tempo for synced MGs without a MIDI clock (global) */
+
+/* ---------------------------------------------------------------- pages */
+enum { SEC_HOME,
+       SEC_DCO,
+       SEC_VCF,
+       SEC_ENV,
+       SEC_LFO,
+       SEC_VOICE,
+       SEC_FX,
+       SEC_N };
+typedef struct {
+  uint8_t sec;
+  const char *title;
+  uint8_t c[6]; /* KNOB1-4, SELECT, ALGORITHM */
+} page_t;
+static const page_t PAGES[] = {
+    {SEC_HOME, "PANEL", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_MG_DCO, P8_P_CHORUS, P8_P_V_MODE}},
+    {SEC_DCO, "DCO1", {P8_P_DCO1_16, P8_P_DCO1_8, P8_P_DCO1_4, P8_P_DCO1_2, P8_P_DCO1_OCT, P8_P_DCO1_WAVE}},
+    {SEC_DCO, "DCO2", {P8_P_DCO2_16, P8_P_DCO2_8, P8_P_DCO2_4, P8_P_DCO2_2, P8_P_DCO2_OCT, P8_P_DCO2_WAVE}},
+    {SEC_DCO, "MIX", {P8_P_DCO1_LEVEL, P8_P_DCO2_LEVEL, P8_P_NOISE, P8_P_DOUBLE, P8_P_INTERVAL, P8_P_DETUNE}},
+    {SEC_VCF, "VCF", {P8_P_CUTOFF, P8_P_RES, P8_P_EG_INT, P8_P_KBD, P8_P_EG_POL, P8_P_EG_TRIG}},
+    {SEC_ENV, "DEG1", {P8_P_DEG1, P8_P_DEG1 + 1, P8_P_DEG1 + 2, P8_P_DEG1 + 3, P8_P_DEG1 + 4, P8_P_DEG1 + 5}},
+    {SEC_ENV, "DEG2", {P8_P_DEG2, P8_P_DEG2 + 1, P8_P_DEG2 + 2, P8_P_DEG2 + 3, P8_P_DEG2 + 4, P8_P_DEG2 + 5}},
+    {SEC_ENV, "DEG3", {P8_P_DEG3, P8_P_DEG3 + 1, P8_P_DEG3 + 2, P8_P_DEG3 + 3, P8_P_DEG3 + 4, P8_P_DEG3 + 5}},
+    {SEC_LFO, "MG", {P8_P_MG_FREQ, P8_P_MG_DELAY, P8_P_MG_DCO, P8_P_MG_VCF, P8_P_V_MGSYNC, V_NONE}},
+    {SEC_LFO, "MG1", {P8_P_V_MG1FREQ, P8_P_V_MG1DELAY, P8_P_V_MG1WAVE, P8_P_V_MG1SYNC, V_NONE, V_NONE}},
+    {SEC_LFO, "MG1 DEP", {P8_P_V_MG1DCO1, P8_P_V_MG1DCO2, P8_P_V_MG1VCF, P8_P_V_MG1AMP, V_NONE, V_NONE}},
+    {SEC_VOICE, "VOICE", {P8_P_V_MODE, P8_P_V_VCF, P8_P_V_PORTA, P8_P_V_SPREAD, P8_P_V_DRIFT, V_GAIN}},
+    {SEC_VOICE, "UNISON", {P8_P_V_UNIN, P8_P_V_UDET, P8_P_V_UWID, V_NONE, V_TUNE, V_TEMPO}},
+    {SEC_FX, "DELAY", {V_DELAY, P8_P_DL_TIME, P8_P_DL_FB, P8_P_DL_TONE, P8_P_DL_MIX, P8_P_CHORUS}},
+    {SEC_FX, "REVERB", {V_REVERB, P8_P_RV_SIZE, P8_P_RV_PRE, P8_P_RV_DAMP, P8_P_RV_MIX, P8_P_RV_SHIM}},
+};
+#define NPAGES ((int)(sizeof PAGES / sizeof *PAGES))
+static const char *const SEC_NAME[SEC_N] = {"HOME", "DCO", "VCF", "ENV", "LFO", "VOICE", "FX"};
+static const uint8_t SEC_BTN[SEC_N] = {BTN_HOME, BTN_SEL, BTN_EDIT, BTN_ENV, BTN_LFO, BTN_GLO, BTN_FX};
+
+/* ---------------------------------------------------------------- state, kept in flash */
+#define MAGIC 0x50383031u /* "P801" */
 static struct {
-  volatile uint32_t inc; /* phase step per frame; 0 = free */
-  volatile int32_t gate; /* target level, Q15: 0 = released */
-  int32_t amp;           /* the level now: glides to gate, no clicks */
-  uint32_t phase;
-  uint8_t note;
-} voice[VOICES];
-
-static struct {
+  uint32_t magic;
+  int16_t a4;    /* master tune, Hz x 10 */
+  int16_t tempo; /* BPM */
   int8_t octave;
-  uint8_t wave;
-} saved = {0, 0};
+  uint8_t prog; /* bank x 64 + slot (bank 2: yours) */
+  uint8_t edited;
+  uint8_t pad;
+  p8_patch_t edit; /* the sound now */
+  p8_patch_t user[64];
+} S;
 
-static volatile uint8_t wave;
-static const char *const WAVES[] = {"SINE", "TRIANGLE", "SAW", "SQUARE"};
-static int knob[4] = {64, 64, 64, 64}; /* KNOB1..4: nothing uses them yet */
+static int page, secPage[SEC_N] = {0, 1, 4, 5, 8, 11, 13};
+static int saving = -1; /* SAVE: the U slot it goes to, -1 not saving */
+static int browse = -1; /* PRESETS turned: the program shown, loaded once it rests */
+static uint32_t browseAt, dirtyAt;
+static int dirty;
 
-/* ---- the sound: runs in the audio interrupt. Keep it short: no screen, no flash */
-static int32_t osc(uint32_t ph) {
-  switch (wave) {
-    case 1:
-      return (int32_t)((ph >> 31) ? ~ph : ph) / 32768 - 32767;
-    case 2:
-      return (int32_t)ph / 65536;
-    case 3:
-      return (int32_t)ph < 0 ? -20000 : 20000;
-    default:
-      return sine(ph);
+static void init_patch(p8_patch_t *pt) {
+  for (int i = 0; i < P8_NV; i++) {
+    pt->v[i] = PARAMS[i].def;
+  }
+  pt->gain = 0;
+  const char *n = "INIT PROGRAM";
+  int i = 0;
+  for (; n[i]; i++) {
+    pt->name[i] = n[i];
+  }
+  pt->name[i] = 0;
+}
+static const p8_patch_t *program_patch(int prog) {
+  return prog < 128 ? &P8_FACTORY[prog >> 6][prog & 63] : &S.user[prog & 63];
+}
+static void prog_label(char *s, int prog) { /* "A11" */
+  s[0] = "ABU"[prog >> 6];
+  s[1] = (char)('1' + ((prog & 63) >> 3));
+  s[2] = (char)('1' + (prog & 7));
+  s[3] = 0;
+}
+
+/* ---------------------------------------------------------------- loop() -> audio(): events */
+enum { EV_NOTE_ON = 1,
+       EV_NOTE_OFF,
+       EV_BEND,
+       EV_MOD,
+       EV_ALL_OFF,
+       EV_ALL_SOUND_OFF,
+       EV_SET,   /* a = slot, b = value */
+       EV_GAIN,  /* b = dB x 10 */
+       EV_LOAD,  /* the patch in `pending` */
+       EV_A4,    /* b = Hz x 10 */
+       EV_TEMPO, /* b = BPM */
+};
+static volatile uint32_t evq[256];
+static volatile uint8_t evHead, evTail; /* loop() writes head, audio() tail */
+static p8_patch_t pending;
+static volatile uint8_t pendingBusy; /* loop() set it, audio() clears it once it has the patch */
+
+static void ev(int type, int a, int b) {
+  if ((uint8_t)(evHead + 1) == evTail) {
+    return; /* full: dropped (audio() is not running?) */
+  }
+  evq[evHead] = (uint32_t)type << 24 | (uint32_t)(a & 0xFF) << 16 | (uint32_t)(b & 0xFFFF);
+  evHead = (uint8_t)(evHead + 1);
+}
+
+/* ---------------------------------------------------------------- audio() side */
+static p8_patch_t apatch; /* the sound audio() plays */
+static int32_t gainTarget = 1 << 24, gainCur = 1 << 24;
+static int32_t bufL[256], bufR[256];
+static volatile uint32_t cpuLoad; /* audio()'s share of the time, % x 10 */
+static volatile uint8_t beat;
+
+static int32_t db_gain(int db10) { /* 10^(dB / 20), Q24, -24..+6 dB (the original: at most +6) */
+  return P8_DBGAIN[(db10 < -240 ? -240 : db10 > 60 ? 60
+                                                   : db10) +
+                   240];
+}
+
+static void apply_patch_value(int slot) {
+  p8_prog_t p;
+  p8_vcfg_t vc;
+  p8_patch_prog(&apatch, &p, &vc);
+  if (slot >= P8_FX_FIRST && slot < P8_FX_FIRST + P8_FX_N) {
+    p8fx_set(slot - P8_FX_FIRST, apatch.v[slot]);
+  } else if (slot >= P8_P_V_MODE) {
+    p8_set_vcfg(&vc);
+  } else {
+    p8_set_prog(&p, 0, 0);
+  }
+}
+static void apply_events(void) {
+  while (evTail != evHead) {
+    const uint32_t e = evq[evTail];
+    evTail = (uint8_t)(evTail + 1);
+    const int a = (int)(e >> 16 & 0xFF), b = (int)(int16_t)(e & 0xFFFF);
+    switch (e >> 24) {
+      case EV_NOTE_ON:
+        p8_note_on(a);
+        break;
+      case EV_NOTE_OFF:
+        p8_note_off(a);
+        break;
+      case EV_BEND:
+        p8_set_bend(a);
+        break;
+      case EV_MOD:
+        p8_set_mod(a);
+        break;
+      case EV_ALL_OFF:
+        p8_all_off();
+        break;
+      case EV_ALL_SOUND_OFF:
+        p8_all_sound_off();
+        p8fx_reset();
+        break;
+      case EV_SET:
+        if (a < P8_NV) {
+          apatch.v[a] = (int8_t)b;
+          apply_patch_value(a);
+        }
+        break;
+      case EV_GAIN:
+        apatch.gain = (int16_t)b;
+        gainTarget = db_gain(b);
+        break;
+      case EV_LOAD: {
+        p8_prog_t p;
+        p8_vcfg_t vc;
+        apatch = pending;
+        pendingBusy = 0;
+        p8_patch_prog(&apatch, &p, &vc);
+        p8_set_prog(&p, 1, 1); /* as the original's preset load */
+        p8_set_vcfg(&vc);
+        for (int i = 0; i < P8_FX_N; i++) {
+          p8fx_set(i, apatch.v[P8_FX_FIRST + i]);
+        }
+        gainTarget = db_gain(apatch.gain);
+        break;
+      }
+      case EV_A4:
+        p8_set_a4(b);
+        break;
+      case EV_TEMPO:
+        p8_set_tempo(b * 100);
+        break;
+    }
   }
 }
 
-static volatile uint8_t beat; /* written by audio(): the clock's beat is on */
+static int32_t soft_limit(int32_t x) {         /* the original's output stage: linear to 0.74 FS, a tanh knee to 0.94 */
+  const int32_t th = 12415140, span = 3355443; /* 0.74, 0.20 (Q24) */
+  const int32_t a = x < 0 ? -x : x;
+  if (a <= th) {
+    return x;
+  }
+  const int32_t u = (int32_t)(((int64_t)(a - th) * 320) >> 16); /* (a - th) / span x 64, Q8 */
+  const int i = u >> 8, f = u & 255;
+  const int32_t t = i >= 256 ? 32767 : P8_TANH[i] + (((P8_TANH[i + 1] - P8_TANH[i]) * f) >> 8);
+  const int32_t y = th + ((span >> 8) * t >> 7);
+  return x < 0 ? -y : y;
+}
 
 void audio(int32_t *out, uint32_t frames) {
+  const uint32_t t0 = micros();
+  static uint32_t ticks;
+  static int running;
+  apply_events();
 #if FOMA_MIDI_CLOCK
-  static uint8_t tick, running;
-  const clock_event_t *ev;
-  for (int n = clock_events(&ev), i = 0; i < n; i++) { /* 24 ticks a beat: the light is on for the first 6 */
-    if (ev[i].what == CLOCK_START) {
-      running = 1, tick = 0;
-    } else if (ev[i].what == CLOCK_STOP) {
+  const clock_event_t *cev;
+  for (int n = clock_events(&cev), i = 0; i < n; i++) {
+    if (cev[i].what == CLOCK_START) {
+      running = 1, ticks = 0;
+      p8_clock_tick(0);
+    } else if (cev[i].what == CLOCK_CONTINUE) {
+      running = 1;
+    } else if (cev[i].what == CLOCK_STOP) {
       running = 0;
-    } else if (ev[i].what == CLOCK_TICK && running) {
-      beat = tick < 6;
-      tick = (uint8_t)((tick + 1) % 24);
+    } else if (cev[i].what == CLOCK_TICK) {
+      if (running) {
+        p8_clock_tick(++ticks);
+      }
+      beat = ticks % 24 < 6;
     }
   }
-  beat &= running;
 #endif
-#if FOMA_USB_AUDIO
-  const int32_t *in = audio_in(); /* the computer's sound, as it comes */
-  for (uint32_t i = 0; in && i < 2 * frames; i++) {
-    out[i] += in[i];
+  for (uint32_t done = 0; done < frames;) {
+    uint32_t n = frames - done > 256 ? 256 : frames - done;
+    p8_render(bufL, bufR, (int)n);
+    p8fx_process(bufL, bufR, (int)n);
+    for (uint32_t i = 0; i < n; i++) {
+      gainCur += (int32_t)(((int64_t)(gainTarget - gainCur) * 4858552) >> 30); /* 5 ms */
+      const int32_t l = soft_limit((int32_t)(((int64_t)bufL[i] * gainCur) >> 24));
+      const int32_t r = soft_limit((int32_t)(((int64_t)bufR[i] * gainCur) >> 24));
+      out[2 * (done + i)] += l >> 9;
+      out[2 * (done + i) + 1] += r >> 9;
+    }
+    done += n;
   }
-#endif
-#if FOMA_BLUETOOTH
-  const int32_t *bt = bt_audio_in(); /* a phone's */
-  for (uint32_t i = 0; bt && i < 2 * frames; i++) {
-    out[i] += bt[i];
+  /* 44.1 kHz: a frame is 22.68 us */
+  const uint32_t us = micros() - t0, avail = frames * 2268 / 100;
+  cpuLoad = avail ? us * 1000 / avail : 0;
+}
+
+/* ---------------------------------------------------------------- loop() side: notes, as the original's Core */
+static uint32_t midiHeld[16][4]; /* per channel, 128 keys */
+static uint32_t panelHeld[4];    /* the FM-1's own keys */
+static uint32_t susHeld[4];
+static int sus;
+static int holdBtn;
+
+static int bit(const uint32_t *b, int k) { return b[k >> 5] >> (k & 31) & 1; }
+static void setbit(uint32_t *b, int k, int on) {
+  if (on) {
+    b[k >> 5] |= 1u << (k & 31);
+  } else {
+    b[k >> 5] &= ~(1u << (k & 31));
   }
-#endif
-  for (int v = 0; v < VOICES; v++) {
-    int32_t amp = voice[v].amp, gate = voice[v].gate;
-    uint32_t ph = voice[v].phase, inc = voice[v].inc;
-    if (!amp && !gate) {
+}
+static int key_still_held(int folded) {
+  for (int k = 0; k < 128; k++) {
+    if (p8_fold_key(k) != folded) {
       continue;
     }
-    for (uint32_t i = 0; i < frames; i++) {
-      if (amp < gate) {
-        amp = amp + 48 > gate ? gate : amp + 48; /* attack ~5 ms */
-      } else if (amp > gate) {
-        amp = amp - 6 < gate ? gate : amp - 6; /* release ~45 ms */
-      }
-      ph += inc;
-      int32_t s = (osc(ph) * amp) >> 15;
-      out[2 * i] += s;
-      out[2 * i + 1] += s;
+    if (bit(panelHeld, k)) {
+      return 1;
     }
-    voice[v].phase = ph;
-    voice[v].amp = amp;
+    for (int c = 0; c < 16; c++) {
+      if (bit(midiHeld[c], k)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+static void note(int key, int on) {
+  if (key < 0 || key >= 128) {
+    return;
+  }
+  key = p8_fold_key(key);
+  if (on) {
+    setbit(susHeld, key, 0);
+    ev(EV_NOTE_ON, key, 0);
+    return;
+  }
+  if (sus) {
+    setbit(susHeld, key, 1);
+    return;
+  }
+  ev(EV_NOTE_OFF, key, 0);
+}
+static void sustain(int on) {
+  sus = on;
+  if (!sus) {
+    for (int key = 0; key < 128; ++key) {
+      if (bit(susHeld, key) && !key_still_held(key)) {
+        ev(EV_NOTE_OFF, key, 0);
+      }
+    }
+    susHeld[0] = susHeld[1] = susHeld[2] = susHeld[3] = 0;
+  }
+}
+static void all_held_clear(void) {
+  sus = 0;
+  for (int i = 0; i < 4; i++) {
+    susHeld[i] = 0;
+    for (int c = 0; c < 16; c++) {
+      midiHeld[c][i] = 0;
+    }
+  }
+}
+static void midi(uint8_t st, uint8_t d1, uint8_t d2) { /* notes, pitch bend, CC1 (joystick), CC64, CC120 / 123 */
+  const int t = st & 0xF0, ch = st & 0x0F;
+  d1 &= 0x7F;
+  d2 &= 0x7F;
+  if (t == 0x90 && d2) {
+    setbit(midiHeld[ch], d1, 1);
+    note(d1, 1);
+    return;
+  }
+  if (t == 0x80 || t == 0x90) {
+    setbit(midiHeld[ch], d1, 0);
+    if (!key_still_held(p8_fold_key(d1))) {
+      note(d1, 0);
+    }
+    return;
+  }
+  if (t == 0xE0) {
+    ev(EV_BEND, d2, 0);
+  } else if (t == 0xB0 && d1 == 1) {
+    ev(EV_MOD, d2, 0);
+  } else if (t == 0xB0 && d1 == 64) {
+    sustain(d2 >= 64);
+  } else if (t == 0xB0 && d1 == 120) {
+    all_held_clear();
+    ev(EV_ALL_SOUND_OFF, 0, 0);
+  } else if (t == 0xB0 && d1 == 123) {
+    all_held_clear();
+    ev(EV_ALL_OFF, 0, 0);
   }
 }
 
-/* ---- notes */
-static void note_on(int note, int velocity) {
-  int pick = 0;
-  for (int v = 0; v < VOICES; v++) { /* the same note, else a silent voice, else the quietest */
-    if (voice[v].note == note && voice[v].gate) {
-      pick = v;
+/* ---------------------------------------------------------------- the sound: loading, editing */
+static void load_patch(const p8_patch_t *pt, int prog) {
+  while (pendingBusy) {
+    /* audio() takes the last one within a block */
+  }
+  pending = *pt;
+  pendingBusy = 1;
+  ev(EV_LOAD, 0, 0);
+  S.edit = *pt;
+  S.prog = (uint8_t)prog;
+  S.edited = 0;
+  dirty = 1;
+  dirtyAt = millis();
+}
+static int value_of(int c) {
+  switch (c) {
+    case V_DELAY:
+      return S.edit.v[P8_P_DL_ON] ? 1 + S.edit.v[P8_P_DL_TYPE] : 0;
+    case V_REVERB:
+      return S.edit.v[P8_P_RV_ON] ? 1 + S.edit.v[P8_P_RV_TYPE] : 0;
+    case V_GAIN:
+      return S.edit.gain;
+    case V_TUNE:
+      return S.a4;
+    case V_TEMPO:
+      return S.tempo;
+    default:
+      return c < P8_NV ? S.edit.v[c] : 0;
+  }
+}
+static void range_of(int c, int *lo, int *hi) {
+  switch (c) {
+    case V_DELAY:
+    case V_REVERB:
+      *lo = 0, *hi = 3;
+      return;
+    case V_GAIN:
+      *lo = -240, *hi = 60;
+      return;
+    case V_TUNE:
+      *lo = 4150, *hi = 4650;
+      return;
+    case V_TEMPO:
+      *lo = 20, *hi = 300;
+      return;
+    default:
+      *lo = PARAMS[c].min, *hi = PARAMS[c].max;
+  }
+}
+static void set_patch_value(int slot, int v) {
+  S.edit.v[slot] = (int8_t)v;
+  ev(EV_SET, slot, v);
+}
+static void set_value(int c, int v) {
+  switch (c) {
+    case V_DELAY:
+    case V_REVERB: {
+      const int on = c == V_DELAY ? P8_P_DL_ON : P8_P_RV_ON;
+      if (v > 0) {
+        set_patch_value(on + 1, v - 1);
+      }
+      set_patch_value(on, v > 0);
       break;
     }
-    if (voice[v].amp + voice[v].gate < voice[pick].amp + voice[pick].gate) {
-      pick = v;
+    case V_GAIN:
+      S.edit.gain = (int16_t)v;
+      ev(EV_GAIN, 0, v);
+      break;
+    case V_TUNE:
+      S.a4 = (int16_t)v;
+      ev(EV_A4, 0, v);
+      break;
+    case V_TEMPO:
+      S.tempo = (int16_t)v;
+      ev(EV_TEMPO, 0, v);
+      break;
+    default:
+      set_patch_value(c, v);
+  }
+  if (c != V_TUNE && c != V_TEMPO) {
+    S.edited = 1;
+  }
+  dirty = 1;
+  dirtyAt = millis();
+}
+static void format_value(char *s, int c, int v) {
+  const char *const *labels = c == V_DELAY ? DLTYPE : c == V_REVERB ? RVTYPE
+                                                  : c < P8_NV       ? PARAMS[c].labels
+                                                                    : 0;
+  if (c == P8_P_DL_TYPE || c == P8_P_RV_TYPE) {
+    labels = c == P8_P_DL_TYPE ? DLTYPE + 1 : RVTYPE + 1;
+  }
+  if (labels) {
+    const char *l = labels[v];
+    int i = 0;
+    for (; l[i]; i++) {
+      s[i] = l[i];
+    }
+    s[i] = 0;
+    return;
+  }
+  if (c == V_GAIN || c == V_TUNE) { /* one decimal */
+    int a = v < 0 ? -v : v, i = 0;
+    if (c == V_GAIN) {
+      s[i++] = v < 0 ? '-' : '+';
+    }
+    format_int(s + i, a / 10);
+    while (s[i]) {
+      i++;
+    }
+    s[i++] = '.';
+    s[i++] = (char)('0' + a % 10);
+    s[i] = 0;
+    return;
+  }
+  format_int(s, v);
+}
+
+/* ---------------------------------------------------------------- the screen */
+#define ACCENT RGB(255, 60, 40) /* the Poly-800's red */
+#define DIM RGB(110, 110, 110)
+#define DARK RGB(40, 40, 40)
+#define PANEL RGB(20, 20, 24)
+
+static int cpu_shown = -1;
+static uint32_t voices_shown = ~0u;
+
+static void draw_header(void) {
+  char s[8];
+  const int prog = browse >= 0 ? browse : saving >= 0 ? 128 + saving
+                                                      : S.prog;
+  const p8_patch_t *pt = browse >= 0 ? program_patch(browse) : saving >= 0 ? &S.user[saving]
+                                                                           : &S.edit;
+  rect(0, 0, SCREEN_W, 20, saving >= 0 ? ACCENT : PANEL);
+  prog_label(s, prog);
+  int x = text(4, 2, s, saving >= 0 ? BLACK : ACCENT, FONT_SMALL);
+  if (saving >= 0) {
+    x = text(x + 8, 2, "SAVE TO? (SAVE)", BLACK, FONT_SMALL);
+    return;
+  }
+  x = text(x + 8, 2, pt->name, browse >= 0 ? DIM : WHITE, FONT_SMALL);
+  if (S.edited && browse < 0) {
+    text(SCREEN_W - 12, 2, "*", ACCENT, FONT_SMALL);
+  }
+}
+static void draw_tabs(void) {
+  const int sec = PAGES[page].sec;
+  rect(0, 22, SCREEN_W, 18, BLACK);
+  int x = text(4, 23, SEC_NAME[sec], DIM, FONT_SMALL) + 8;
+  for (int p = 0; p < NPAGES; p++) {
+    if (PAGES[p].sec != sec) {
+      continue;
+    }
+    const int w = text_width(PAGES[p].title, FONT_SMALL) + 8;
+    if (p == page) {
+      rect(x, 22, w, 18, ACCENT);
+    }
+    text(x + 4, 23, PAGES[p].title, p == page ? BLACK : WHITE, FONT_SMALL);
+    x += w + 2;
+  }
+}
+static void draw_cell(int i) { /* KNOB1-4: 60 x 74 at y 44; SELECT / ALGORITHM: 120 x 56 at y 122 */
+  const int c = PAGES[page].c[i];
+  const int x = i < 4 ? i * 60 : (i - 4) * 120, y = i < 4 ? 44 : 122, w = i < 4 ? 60 : 120, h = i < 4 ? 74 : 56;
+  rect(x, y, w, h, BLACK);
+  if (c == V_NONE) {
+    return;
+  }
+  char v[16];
+  const char *name = c == V_DELAY ? "DELAY" : c == V_REVERB ? "REVERB"
+                                          : c == V_GAIN     ? "GAIN"
+                                          : c == V_TUNE     ? "TUNE"
+                                          : c == V_TEMPO    ? "TEMPO"
+                                                            : PARAMS[c].name;
+  int lo, hi, val = value_of(c);
+  range_of(c, &lo, &hi);
+  format_value(v, c, val);
+  if (i >= 4) { /* the encoder's name, then the parameter's */
+    int tx = text(x + 4, y + 2, i == 4 ? "SEL" : "ALG", DARK, FONT_SMALL);
+    text(tx + 6, y + 2, name, DIM, FONT_SMALL);
+  } else {
+    text(x + (w - text_width(name, FONT_SMALL)) / 2, y + 2, name, DIM, FONT_SMALL);
+  }
+  const int big = text_width(v, FONT_BIG) <= w - 4;
+  const int font = big ? FONT_BIG : FONT_SMALL;
+  const int vy = y + 20 + (big ? 0 : 8);
+  text(x + (w - text_width(v, font)) / 2, vy, v, WHITE, font);
+  /* the value as a bar */
+  const int bx = x + 6, bw = w - 12, by = y + h - 8;
+  rect(bx, by, bw, 3, DARK);
+  if (hi > lo) {
+    rect(bx, by, (val - lo) * bw / (hi - lo), 3, ACCENT);
+  }
+}
+static int deg_x(int rate, int dist) { /* an envelope stage's width on screen: its time, compressed */
+  static const uint8_t T[32] = {1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 22, 24, 26, 30, 34, 38, 42, 46, 52, 60};
+  return dist ? T[rate & 31] * (dist + 64) / 320 + 1 : 0;
+}
+static int deg_lvl(int v) { return v <= 24 ? 8 * v : v < 31 ? 192 + 9 * (v - 24)
+                                                            : 254; }
+static void draw_visual(void) { /* y 182..239: the envelope (ENV), else the voices */
+  rect(0, 182, SCREEN_W, 58, BLACK);
+  const page_t *pg = &PAGES[page];
+  if (pg->sec == SEC_ENV) {
+    const int8_t *d = &S.edit.v[pg->c[0]];
+    const int y0 = 236, hgt = 50;
+    const int b = deg_lvl(d[2]), s = deg_lvl(d[4]);
+    int x = 8, px = x, py = y0;
+    const int xs[5] = {deg_x(d[0], 255), deg_x(d[1], 255 - b), deg_x(d[3], b > s ? b - s : s - b), 40, deg_x(d[5], s)};
+    const int ys[5] = {255, b, s, s, 0};
+    for (int k = 0; k < 5; k++) {
+      const int nx = px + xs[k], ny = y0 - ys[k] * hgt / 255;
+      line(px, py, nx, ny, k == 3 ? DIM : ACCENT);
+      px = nx, py = ny;
+    }
+    voices_shown = ~0u;
+    return;
+  }
+  /* the voices: a box each, lit while its gate is open, with its key */
+  static const char *const NOTE[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  const uint32_t snd = p8_voices_sounding();
+  for (int i = 0; i < 8; i++) {
+    const int on = snd >> i & 1, x = 4 + i * 29;
+    rect(x, 190, 26, 26, on ? ACCENT : DARK);
+    const int k = p8_voice_key(i);
+    if (on && k >= 0) {
+      text(x + (26 - text_width(NOTE[k % 12], FONT_SMALL)) / 2, 195, NOTE[k % 12], BLACK, FONT_SMALL);
     }
   }
-  voice[pick].note = (uint8_t)note;
-  voice[pick].inc = note_inc(note);
-  voice[pick].gate = velocity * 90; /* 127 -> 11430: four voices stay under full scale */
+  voices_shown = snd;
+  cpu_shown = -1;
 }
-
-static void note_off(int note) {
-  for (int v = 0; v < VOICES; v++) {
-    if (voice[v].note == note) {
-      voice[v].gate = 0;
-    }
+static void draw_cpu(void) {
+  if (PAGES[page].sec != SEC_VOICE) {
+    return;
   }
+  const int c = (int)(cpuLoad / 10);
+  if (c == cpu_shown) {
+    return;
+  }
+  cpu_shown = c;
+  char s[16] = "CPU ";
+  format_int(s + 4, c);
+  int i = 0;
+  while (s[i]) {
+    i++;
+  }
+  s[i++] = '%', s[i] = 0;
+  rect(150, 222, 90, 16, BLACK);
+  text(SCREEN_W - 4 - text_width(s, FONT_SMALL), 222, s, c > 85 ? ACCENT : DIM, FONT_SMALL);
 }
-
-/* ---- the screen */
-#define ACCENT RGB(255, 170, 60)
-#define DIM RGB(90, 90, 90)
-
-static void draw_centered(int y, const char *s, uint16_t color, int font) {
-  rect(0, y, SCREEN_W, text_height(font), BLACK);
-  text((SCREEN_W - text_width(s, font)) / 2, y, s, color, font);
-}
-
-static void draw_status(void) {
-  char s[24] = "OCTAVE ";
-  format_int(s + 7, saved.octave);
-  draw_centered(134, WAVES[saved.wave], WHITE, FONT_SMALL);
-  draw_centered(154, s, DIM, FONT_SMALL);
-}
-
-static void draw_knob(int k) { /* four columns of 60 px: the label, the value big */
-  static const char *const NAME[4] = {"KNOB1", "KNOB2", "KNOB3", "KNOB4"};
-  char v[12];
-  int x = k * 60;
-  format_int(v, knob[k]);
-  rect(x, 180, 60, 52, BLACK);
-  text(x + (60 - text_width(NAME[k], FONT_SMALL)) / 2, 180, NAME[k], DIM, FONT_SMALL);
-  text(x + (60 - text_width(v, FONT_BIG)) / 2, 198, v, ACCENT, FONT_BIG);
+static void draw_all(void) {
+  draw_header();
+  draw_tabs();
+  for (int i = 0; i < 6; i++) {
+    draw_cell(i);
+  }
+  draw_visual();
+  cpu_shown = -1;
+  draw_cpu();
 }
 
 /* detents turned this pass -> steps: a slow turn is 1 a detent, a fast spin up to 4 */
@@ -160,129 +746,221 @@ static int accel(int e, int32_t detents) {
                                           : 1);
 }
 
-static void draw_keys(uint32_t lit) {
-  static const uint8_t BLACK_KEY[12] = {0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0}; /* from F */
-  int x = 8;
-  for (int k = 0; k < KEY_COUNT; k++) {
-    if (!BLACK_KEY[k % 12]) {
-      rect(x, 80, 13, 50, lit >> k & 1 ? ACCENT : RGB(210, 210, 210));
-      x += 14;
-    }
-  }
-  x = 8;
-  for (int k = 0; k < KEY_COUNT; k++) {
-    if (BLACK_KEY[k % 12]) {
-      rect(x - 5, 80, 9, 30, lit >> k & 1 ? ACCENT : BLACK);
-    } else {
-      x += 14;
-    }
-  }
-}
-
+/* ---------------------------------------------------------------- setup, loop */
 void setup(void) {
-  settings_load(&saved, sizeof saved);
-  if (saved.octave < -2 || saved.octave > 2) {
-    saved.octave = 0;
+  if (settings_load(&S, sizeof S) || S.magic != MAGIC) {
+    S.magic = MAGIC;
+    S.a4 = 4400, S.tempo = 120, S.octave = 0, S.prog = 0, S.edited = 0;
+    S.edit = P8_FACTORY[0][0];
+    for (int i = 0; i < 64; i++) {
+      init_patch(&S.user[i]);
+    }
   }
-  wave = saved.wave &= 3;
-  clear(BLACK);
-  draw_centered(20, "FOMA", ACCENT, FONT_BIG);
-  draw_centered(56, "a synth to start from", DIM, FONT_SMALL);
-  draw_status();
-  for (int k = 0; k < 4; k++) {
-    draw_knob(k);
+  if (S.octave < -2 || S.octave > 2) {
+    S.octave = 0;
   }
+  p8_init(1);
+  p8fx_init();
+  p8_set_a4(S.a4);
+  p8_set_tempo(S.tempo * 100);
+  pending = S.edit;
+  pendingBusy = 1;
+  ev(EV_LOAD, 0, 0);
 #if FOMA_MIDI_CLOCK
-  clock_tempo(12000);
-  clock_send(1);
+  clock_follow(MIDI_ANY);
 #endif
-  print("hello from setup()");
+  led_backlight(1);
+  clear(BLACK);
+  draw_all();
 }
 
 void loop(void) {
   static uint8_t held[KEY_COUNT];
-  static uint32_t lit_drawn = ~0u, changed_at;
-  static int dirty;
-  int base = KEY_FIRST_NOTE + 12 * saved.octave;
   uint8_t st, d1, d2;
 
+  /* the keys: the same notes as MIDI on a channel of their own */
+  const int base = KEY_FIRST_NOTE + 12 * S.octave;
   for (int k = 0; k < KEY_COUNT; k++) {
     if (key_pressed(k)) {
-      held[k] = (uint8_t)(base + k); /* a key stops the note it started, whatever the octave is now */
-      note_on(held[k], 100);
+      held[k] = (uint8_t)(base + k);
+      setbit(panelHeld, held[k], 1);
+      note(held[k], 1);
       midi_send(0x90, held[k], 100);
     }
     if (key_released(k)) {
-      note_off(held[k]);
+      setbit(panelHeld, held[k], 0);
+      if (!key_still_held(p8_fold_key(held[k]))) {
+        note(held[k], 0);
+      }
       midi_send(0x80, held[k], 0);
     }
   }
-
   while (midi_read(&st, &d1, &d2)) {
-    if ((st & 0xF0) == 0x90 && d2) {
-      note_on(d1, d2);
-    } else if ((st & 0xF0) == 0x80 || (st & 0xF0) == 0x90) {
-      note_off(d1);
-    }
+    midi(st, d1, d2);
   }
-
-  int oct = saved.octave + button_pressed(BTN_OCT_UP) - button_pressed(BTN_OCT_DOWN);
-  int w = (saved.wave + encoder(ENC_PRESETS)) & 3;
-  if ((oct != saved.octave && oct >= -2 && oct <= 2) || w != saved.wave) {
-    saved.octave = (int8_t)(oct < -2 ? -2 : oct > 2 ? 2
-                                                    : oct);
-    wave = saved.wave = (uint8_t)w;
-    draw_status();
-    dirty = 1;
-    changed_at = millis();
-  }
-  for (int k = 0; k < 4; k++) {
-    int v = knob[k] + accel(ENC_KNOB1 + k, encoder(ENC_KNOB1 + k));
-    v = v < 0 ? 0 : v > 127 ? 127
-                            : v;
-    if (v != knob[k]) {
-      knob[k] = v;
-      draw_knob(k);
-    }
-  }
-#if FOMA_BLUETOOTH
-  static uint8_t bt_on; /* BLE MIDI and audio on (the stack may be busy at first: ask until it takes it) */
-  if (!bt_on && bt_enable(BT_MIDI | BT_AUDIO) == 0) {
-    bt_on = 1;
-  }
-#endif
 #if FOMA_MIDI_CLOCK
-  static uint8_t playing;
-  if (button_pressed(BTN_PLAY)) {
-    playing = !playing;
-    playing ? clock_start() : clock_stop();
-  }
-  led_button(BTN_PLAY, beat);
-#endif
-  led_button(BTN_OCT_DOWN, saved.octave < 0);
-  led_button(BTN_OCT_UP, saved.octave > 0);
-
-  uint32_t lit = 0;
-  base = KEY_FIRST_NOTE + 12 * saved.octave;
-  for (int v = 0; v < VOICES; v++) {
-    if (voice[v].gate && voice[v].note >= base && voice[v].note < base + KEY_COUNT) {
-      lit |= 1u << (voice[v].note - base);
+  { /* synced MGs: the clock's tempo when one comes, else ours */
+    static uint32_t shown;
+    uint32_t bpm = clock_bpm();
+    if (bpm && bpm / 100 != shown) {
+      shown = bpm / 100;
+      ev(EV_TEMPO, 0, (int)shown);
+    } else if (!bpm && shown) {
+      shown = 0;
+      ev(EV_TEMPO, 0, S.tempo);
     }
   }
-  for (int k = 0; k < KEY_COUNT; k++) {
-    led_key(k, lit >> k & 1);
-  }
-  if (lit != lit_drawn) { /* draw only what changed */
-    lit_drawn = lit;
-    draw_keys(lit);
+#endif
+
+  /* buttons */
+  int redraw = 0;
+  for (int b = 0; b < BTN_COUNT; b++) {
+    if (!button_pressed(b)) {
+      continue;
+    }
+    if (saving >= 0 && b != BTN_SAVE) { /* any other button: no saving */
+      saving = -1;
+      draw_header();
+    }
+    if (b == BTN_OCT_DOWN || b == BTN_OCT_UP) {
+      int o = S.octave + (b == BTN_OCT_UP ? 1 : -1);
+      if (o >= -2 && o <= 2) {
+        S.octave = (int8_t)o;
+        dirty = 1, dirtyAt = millis();
+      }
+    } else if (b == BTN_ARP) {
+      holdBtn = !holdBtn;
+      sustain(holdBtn);
+    } else if (b == BTN_SAVE) {
+      if (saving < 0) {
+        browse = -1;
+        saving = S.prog >= 128 ? S.prog & 63 : 0;
+        draw_header();
+      } else {
+        S.user[saving] = S.edit;
+        S.prog = (uint8_t)(128 + saving);
+        S.edited = 0;
+        saving = -1;
+        dirty = 1, dirtyAt = millis();
+        draw_header();
+      }
+    } else {
+      for (int s = 0; s < SEC_N; s++) {
+        if (SEC_BTN[s] != b) {
+          continue;
+        }
+        if (PAGES[page].sec == s) { /* again: the section's next page */
+          int p = page + 1;
+          if (p >= NPAGES || PAGES[p].sec != s) {
+            p = page;
+            while (p > 0 && PAGES[p - 1].sec == s) {
+              p--;
+            }
+          }
+          page = p;
+        } else {
+          page = secPage[s];
+        }
+        secPage[s] = page;
+        redraw = 1;
+      }
+    }
   }
 
-  int quiet = 1;
-  for (int v = 0; v < VOICES; v++) {
-    quiet &= !voice[v].gate && !voice[v].amp;
+  /* PRESETS: browse (saving: the U slot) */
+  const int32_t pd = encoder(ENC_PRESETS);
+  if (pd) {
+    if (saving >= 0) {
+      saving = (saving + (int)pd + 64 * 8) & 63;
+    } else {
+      int b = browse >= 0 ? browse : S.prog;
+      browse = (b + (int)pd + 192 * 8) % 192;
+      browseAt = millis();
+    }
+    draw_header();
   }
-  if (dirty && quiet && millis() - changed_at > 2000) { /* saving stalls the sound: wait for silence */
-    settings_save(&saved, sizeof saved);
+  if (browse >= 0 && millis() - browseAt > 250) { /* it rests: load it */
+    const int b = browse;
+    browse = -1;
+    load_patch(program_patch(b), b);
+    redraw = 1;
+  }
+
+  /* the six controls of the page */
+  static const uint8_t ENC6[6] = {ENC_KNOB1, ENC_KNOB2, ENC_KNOB3, ENC_KNOB4, ENC_SELECT, ENC_ALGORITHM};
+  for (int i = 0; i < 6; i++) {
+    const int32_t d = encoder(ENC6[i]);
+    const int c = PAGES[page].c[i];
+    if (!d || c == V_NONE) {
+      continue;
+    }
+    int lo, hi;
+    range_of(c, &lo, &hi);
+    const int step = c == V_GAIN ? 5 : 1;
+    const int v0 = value_of(c);
+    int v = v0 + (hi - lo > 20 ? accel(ENC6[i], d) : (int)d) * step;
+    v = v < lo ? lo : v > hi ? hi
+                             : v;
+    if (v != v0) {
+      set_value(c, v);
+      draw_cell(i);
+      for (int j = 0; j < 6; j++) { /* the same parameter twice on a page (chorus) */
+        if (j != i && PAGES[page].c[j] == c) {
+          draw_cell(j);
+        }
+      }
+      if (PAGES[page].sec == SEC_ENV) {
+        draw_visual();
+      }
+      draw_header();
+    }
+  }
+  if (redraw) {
+    draw_all();
+  }
+
+  /* LEDs, voices, CPU */
+  for (int s = 0; s < SEC_N; s++) {
+    led_button(SEC_BTN[s], PAGES[page].sec == s);
+  }
+  led_button(BTN_OCT_DOWN, S.octave < 0);
+  led_button(BTN_OCT_UP, S.octave > 0);
+  led_button(BTN_ARP, holdBtn);
+  led_button(BTN_SAVE, saving >= 0);
+#if FOMA_MIDI_CLOCK
+  led_button(BTN_PLAY, beat && clock_bpm());
+#endif
+  {
+    uint32_t lit = 0;
+    const uint32_t snd = p8_voices_sounding();
+    for (int i = 0; i < 8; i++) {
+      const int k = p8_voice_key(i);
+      if ((snd >> i & 1) && k - base >= 0 && k - base < KEY_COUNT) {
+        lit |= 1u << (k - base);
+      }
+    }
+    for (int k = 0; k < KEY_COUNT; k++) {
+      led_key(k, lit >> k & 1);
+    }
+    if (PAGES[page].sec != SEC_ENV && snd != voices_shown) {
+      static uint32_t at;
+      if (millis() - at > 40) {
+        at = millis();
+        draw_visual();
+      }
+    }
+  }
+  {
+    static uint32_t at;
+    if (millis() - at > 500) {
+      at = millis();
+      draw_cpu();
+    }
+  }
+
+  /* save when nothing sounds (a flash erase stalls the sound) */
+  if (dirty && !p8_voices_sounding() && millis() - dirtyAt > 3000) {
+    settings_save(&S, sizeof S);
     dirty = 0;
   }
 }

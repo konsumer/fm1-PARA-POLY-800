@@ -1,7 +1,7 @@
 {
-  "name": "FOMA",
+  "name": "PARA-POLY-800",
   "version": "0.1",
-  "identity": "FM-1_95",
+  "identity": "FM-1_94",
   "options": {
     "usb_audio": true,
     "trs_midi": true,
