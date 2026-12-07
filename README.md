@@ -35,7 +35,9 @@ which). A section button jumps to its page; pressed again, to that section's nex
   (joystick: MG→DCO), CC64 sustain, CC120 all sound off, CC123 all notes off. A MIDI clock drives synced MGs; without
   one they follow the tempo on the UNISON page. The keys go out over USB MIDI.
 - The VOICE page shows the CPU load of the sound over the last half second, mean / worst block (POLY filter, 8
-  voices, delay and reverb is the heaviest case). Over 100 % the sound breaks up.
+  voices, delay and reverb is the heaviest case). Over 100 % the sound breaks up. The sound runs on both of the
+  chip's cores (foma's `second_core`): the voices, then the chains, half on each; an FM-1 whose second core misreads
+  falls back to one.
 
 ## The port
 
@@ -59,8 +61,10 @@ Only Docker is needed:
 ```
 
 To see where the time goes, build with `"cflags": {"src/*.c": ["-DP8_PROF=1"]}` in firmware.json: the VOICE page
-then shows each part's share of the time (V voices (DEGs, MGs, DCO edges), N footage lines, HP, noise and dips,
-F VCF, C chorus, X delay and reverb).
+then shows each part's share of the time, as the first core sees it (V voices (DEGs, DCO edges), N footage lines,
+HP, noise and dips, F its VCFs, C mix and chorus, K control (MGs, cutoffs), X delay and reverb). `-DP8_PROF=2` adds
+the first core's DEGs (D), lines (L), HP and dips (H) and the noise pass (P). `tools/bench.py` builds a test
+firmware that plays every preset and reports the load over USB MIDI.
 
 The firmware is in `src/`; what it can call is in [platform/fm1.h](platform/fm1.h). Name, version and package
 identity: [firmware.json](firmware.json). The rules of the chip (no floats, keep `audio()` short, ...) are in

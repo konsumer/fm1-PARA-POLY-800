@@ -290,8 +290,6 @@ enum { L_SQ16,
        L_REST,
        NLINE };
 typedef struct {
-  int32_t acc[NLINE][32]; /* BLEP accumulators */
-  int32_t naive[NLINE];
   bq_t footHp[4], sec[2], rlp;
   dip_t dips[NDIP];
   int ndip;
@@ -299,6 +297,8 @@ typedef struct {
   int gUp[2], gDown[2], gStepCh[2], gStepW[2], gStepN[2];
   int32_t vs[4], cutCur, kCur; /* VCF states Q24, cutoff Q16, k Q24 */
   int32_t co[4];               /* P8_VCF_ONEPASS: the stages' gains from the last sample (0: not yet) */
+  int32_t lG, lF, lW[4], lCas; /* the linear pass's weights for G and feedback lG, lF (lG 0: none yet) */
+  uint32_t lRec;
   int lastKey;
   degch_t e3ch;
   int32_t e3, e3v; /* noise VCA Q24, VCF CV Q16 */
@@ -307,6 +307,16 @@ typedef struct {
   int32_t cutTgt;      /* Q16, control rate */
   uint32_t idle;       /* samples silent (POLY: a silent chain is skipped) */
 } chain_t;
+
+/* A chain's excitation from one core's voices (p8_render runs the voices on two cores, each into its own): the
+ * BLEP accumulators (the naive part added Z on) and each sample's group steps for the dips. Two cores' add up */
+typedef struct {
+  int32_t acc[NLINE][32];
+  int32_t gQ[P8_CR][2], gStep[P8_CR][2], gMax[P8_CR][2], gT[P8_CR][2];
+  int16_t gN[P8_CR][2];
+  uint8_t gUp[P8_CR][2], gDown[P8_CR][2], gCh[P8_CR][2], gW[P8_CR][2];
+} exc_t;
+static exc_t X[2][8];
 
 static struct {
   p8_prog_t p;
@@ -552,14 +562,19 @@ static int32_t cutTarget(int j) { /* Q16 cutoff steps */
   return t < P8_VCF_CMIN ? P8_VCF_CMIN : t;
 }
 
+static void clear_chain_state(int j);
 static void clear_chain_signal(int j) {
-  chain_t *C = &E.chains[j];
-  for (int l = 0; l < NLINE; l++) {
-    for (int k = 0; k < 32; k++) {
-      C->acc[l][k] = 0;
+  for (int k = 0; k < 2; k++) {
+    for (int l = 0; l < NLINE; l++) {
+      for (int i = 0; i < 32; i++) {
+        X[k][j].acc[l][i] = 0;
+      }
     }
-    C->naive[l] = 0;
   }
+  clear_chain_state(j);
+}
+static void clear_chain_state(int j) { /* (a chain at rest: its excitation is all zero already) */
+  chain_t *C = &E.chains[j];
   for (int l = 0; l < 4; l++) {
     bq_clear(&C->footHp[l]);
   }
@@ -569,6 +584,7 @@ static void clear_chain_signal(int j) {
   for (int i = 0; i < 4; i++) {
     C->vs[i] = C->co[i] = 0;
   }
+  C->lG = 0;
   C->ndip = 0;
   C->cutCur = C->cutTgt = cutTarget(j);
   C->kCur = E.resonanceTarget;
@@ -1154,100 +1170,108 @@ static uint32_t degFires(void) { /* the slots whose time falls in this sample (o
 }
 static int degSlot(int k) { return k < 5 ? k : k + 1; } /* voice channel k -> timer slot (DEG3: slot 9) */
 
-static void stepDegs(void) { /* CPU key events, envelope ticks, CV smoothing */
-  const uint32_t fires = degFires();
-  const int nch = E.p.dbl ? 2 : 1;
-  uint32_t snd = 0;
-  for (int i = 0; i < E.nv; i++) {
-    voice_t *v = &E.voices[i];
-    int firedOn = 0;
-    if (v->onT >= 0 && --v->onT < 0) {
-      firedOn = 1;
-      v->onT = -1;
-      v->held = 1;
-      for (int c = 0; c < nch; c++) {
-        dc_on(&v->eg[c], &E.degTab[E.p.dbl ? c : 0]);
-      }
-    }
-    if (v->offT >= 0) {
-      if (--v->offT < 0) {
-        if (v->onT < 0 && !firedOn) {
-          v->offT = -1;
-          v->held = 0;
-          for (int c = 0; c < nch; c++) {
-            dc_off(&v->eg[c], &E.degTab[E.p.dbl ? c : 0]);
-          }
-        } else {
-          v->offT = 0;
-        }
-      }
-    }
-    int live = v->held;
+static int degVoice(int i, uint32_t fires, int nch) { /* a voice's CPU key events, envelope ticks, CV smoothing: its gate */
+  voice_t *v = &E.voices[i];
+  int firedOn = 0;
+  if (v->onT >= 0 && --v->onT < 0) {
+    firedOn = 1;
+    v->onT = -1;
+    v->held = 1;
     for (int c = 0; c < nch; c++) {
-      degch_t *g = &v->eg[c];
-      if (fires >> degSlot(E.p.dbl ? i + 4 * c : i) & 1) {
-        dc_tick(g, &E.degTab[E.p.dbl ? c : 0]);
-      }
-      dc_smooth(g);
-      live |= g->U != 255 || g->lp > 3277;
+      dc_on(&v->eg[c], &E.degTab[E.p.dbl ? c : 0]);
     }
-    v->gate = live || v->onT >= 0;
-    snd |= (uint32_t)v->gate << i;
   }
-  E.sounding = snd;
-  const int f9 = fires >> 9 & 1;
-  for (int j = 0; j < E.nChains; j++) {
-    chain_t *C = &E.chains[j];
-    int firedE3On = 0;
-    if (C->e3onT >= 0 && --C->e3onT < 0) {
-      firedE3On = 1;
-      C->e3onT = -1;
-      dc_on(&C->e3ch, &E.degTab[2]);
-    }
-    if (C->e3offT >= 0) {
-      if (--C->e3offT < 0) {
-        if (C->e3onT < 0 && !firedE3On) {
-          C->e3offT = -1;
-          dc_off(&C->e3ch, &E.degTab[2]);
-        } else {
-          C->e3offT = 0;
+  if (v->offT >= 0) {
+    if (--v->offT < 0) {
+      if (v->onT < 0 && !firedOn) {
+        v->offT = -1;
+        v->held = 0;
+        for (int c = 0; c < nch; c++) {
+          dc_off(&v->eg[c], &E.degTab[E.p.dbl ? c : 0]);
         }
+      } else {
+        v->offT = 0;
       }
     }
-    if (f9) {
-      dc_tick(&C->e3ch, &E.degTab[2]);
-    }
-    dc_smooth(&C->e3ch);
-    C->e3 = (int32_t)(((int64_t)C->e3ch.lp * 66052) >> 16); /* noise VCA: smoothed DAC / 254, Q24 */
-    C->e3v = ((255 - C->e3ch.U) * 66052) >> 8;              /* VCF CV: no DAC smoothing, Q16 */
   }
+  int live = v->held;
+  for (int c = 0; c < nch; c++) {
+    degch_t *g = &v->eg[c];
+    if (fires >> degSlot(E.p.dbl ? i + 4 * c : i) & 1) {
+      dc_tick(g, &E.degTab[E.p.dbl ? c : 0]);
+    }
+    dc_smooth(g);
+    live |= g->U != 255 || g->lp > 3277;
+  }
+  v->gate = live || v->onT >= 0;
+  return v->gate;
+}
+static void degChain(chain_t *C, int f9) { /* a chain's DEG3 */
+  int firedE3On = 0;
+  if (C->e3onT >= 0 && --C->e3onT < 0) {
+    firedE3On = 1;
+    C->e3onT = -1;
+    dc_on(&C->e3ch, &E.degTab[2]);
+  }
+  if (C->e3offT >= 0) {
+    if (--C->e3offT < 0) {
+      if (C->e3onT < 0 && !firedE3On) {
+        C->e3offT = -1;
+        dc_off(&C->e3ch, &E.degTab[2]);
+      } else {
+        C->e3offT = 0;
+      }
+    }
+  }
+  if (f9) {
+    dc_tick(&C->e3ch, &E.degTab[2]);
+  }
+  dc_smooth(&C->e3ch);
+  C->e3 = (int32_t)(((int64_t)C->e3ch.lp * 66052) >> 16); /* noise VCA: smoothed DAC / 254, Q24 */
+  C->e3v = ((255 - C->e3ch.U) * 66052) >> 8;              /* VCF CV: no DAC smoothing, Q16 */
 }
 
 /* ---------------------------------------------------------------- edges */
-static inline void addStep(chain_t *C, int32_t amp, uint32_t fq, int line) { /* BLEP at frac fq (Q16) past the edge */
+static inline void addStep(exc_t *x, int pos, int32_t amp, uint32_t fq, int line) { /* BLEP at frac fq (Q16) past the edge */
   const int base = (int)(fq >> 10), fr = (int)(fq & 1023);
-  int32_t *acc = C->acc[line];
+  int32_t *acc = x->acc[line];
   for (int k = -P8_BLEP_Z + 1; k < P8_BLEP_Z; k++) {
     const int u = (k + P8_BLEP_Z) * P8_BLEP_OVS + base;
     const int32_t r = P8_BLEP[u] + (((P8_BLEP[u + 1] - P8_BLEP[u]) * fr) >> 10);
-    acc[(E.apos + P8_BLEP_Z + k) & 31] += (int32_t)(((int64_t)amp * r) >> 15);
+    acc[(pos + P8_BLEP_Z + k) & 31] += (int32_t)(((int64_t)amp * r) >> 15);
   }
 }
-static inline void edge(chain_t *C, int32_t s, uint32_t fq, int line, int grp, int ch, int f, int wave, int n16) {
-  addStep(C, s, fq, line);
-  C->gStep[grp] += s;
-  C->gQ[grp] += (s >> 12) * P8_DIP_W[wave][f];
-  if (absi(s) > C->gStepMax[grp]) {
-    C->gStepMax[grp] = absi(s);
-    C->gStepT[grp] = (int32_t)fq;
-    C->gStepCh[grp] = ch;
-    C->gStepN[grp] = n16;
-    C->gStepW[grp] = wave;
+static inline void edge(exc_t *x, int n, int pos, int32_t s, uint32_t fq, int line, int grp, int ch, int f, int wave, int n16) {
+  addStep(x, pos, s, fq, line);
+  x->gStep[n][grp] += s;
+  x->gQ[n][grp] += (s >> 12) * P8_DIP_W[wave][f];
+  if (absi(s) > x->gMax[n][grp]) {
+    x->gMax[n][grp] = absi(s);
+    x->gT[n][grp] = (int32_t)fq;
+    x->gCh[n][grp] = (uint8_t)ch;
+    x->gN[n][grp] = (int16_t)n16;
+    x->gW[n][grp] = (uint8_t)wave;
   }
   if (s > 0) {
-    C->gUp[grp]++;
+    x->gUp[n][grp]++;
   } else {
-    C->gDown[grp]++;
+    x->gDown[n][grp]++;
+  }
+}
+/* sample n's group steps of both cores' voices into the chain's, as one pass over the voices in order makes them:
+ * the sums add, and the largest step is the first of the largest (core 0's voices come first) */
+static void mergeSteps(chain_t *C, int n) {
+  const exc_t *a = &X[0][C - E.chains], *b = &X[1][C - E.chains];
+  for (int g = 0; g < 2; g++) {
+    C->gStep[g] = a->gStep[n][g] + b->gStep[n][g];
+    C->gQ[g] = a->gQ[n][g] + b->gQ[n][g];
+    C->gUp[g] = a->gUp[n][g] + b->gUp[n][g];
+    C->gDown[g] = a->gDown[n][g] + b->gDown[n][g];
+    const exc_t *w = b->gMax[n][g] > a->gMax[n][g] ? b : a;
+    C->gStepMax[g] = w->gMax[n][g];
+    if (C->gStepMax[g] > 0) {
+      C->gStepT[g] = w->gT[n][g], C->gStepCh[g] = w->gCh[n][g], C->gStepN[g] = w->gN[n][g], C->gStepW[g] = w->gW[n][g];
+    }
   }
 }
 
@@ -1359,16 +1383,34 @@ static int32_t vcf(chain_t *C, int32_t x) {
   }
 #else
   int32_t *vs = C->vs, co[4] = {G, G, G, G}, output = 0;
-  for (int pass = 0; pass < 2; ++pass) {
-    int64_t stateSum = 0;
+  if (C->lG != G || C->lF != feedback) { /* the first pass's weights: the same while G and the feedback hold */
     int32_t cascade = ONE30;
     for (int i = 3; i >= 0; --i) {
-      stateSum += (int64_t)m30(cascade, ONE30 - co[i]) * vs[i];
-      cascade = m30(cascade, co[i]);
+      C->lW[i] = m30(cascade, ONE30 - G);
+      cascade = m30(cascade, G);
+    }
+    C->lCas = cascade;
+    C->lRec = 0xFFFFFFFFu / ((uint32_t)ONE16 + (uint32_t)(((int64_t)feedback * cascade) >> 38));
+    C->lG = G, C->lF = feedback;
+  }
+  for (int pass = 0; pass < 2; ++pass) {
+    int64_t stateSum = 0;
+    int32_t cascade;
+    uint32_t rec;
+    if (pass == 0) {
+      for (int i = 3; i >= 0; --i) {
+        stateSum += (int64_t)C->lW[i] * vs[i];
+      }
+      cascade = C->lCas, rec = C->lRec;
+    } else {
+      cascade = ONE30;
+      for (int i = 3; i >= 0; --i) {
+        stateSum += (int64_t)m30(cascade, ONE30 - co[i]) * vs[i];
+        cascade = m30(cascade, co[i]);
+      }
+      rec = 0xFFFFFFFFu / ((uint32_t)ONE16 + (uint32_t)(((int64_t)feedback * cascade) >> 38)); /* Q16 (den 1..4) */
     }
     const int32_t num = (int32_t)(((int64_t)cascade * x + stateSum) >> 30);
-    const uint32_t den = (uint32_t)ONE16 + (uint32_t)(((int64_t)feedback * cascade) >> 38); /* Q16, 1..4 */
-    const uint32_t rec = 0xFFFFFFFFu / den;                                                 /* Q16 */
     const int32_t last = (int32_t)(((int64_t)num * rec) >> 16);
     output = x - m24(feedback, last);
     for (int i = 0; i < 4; ++i) {
@@ -1433,47 +1475,63 @@ static void chorusTick(int32_t *y, int32_t yR, int32_t *outR) {
 uint32_t p8_prof[P8_PR_N];
 #define PROF_T(t) const uint32_t t = ticks()
 #define PROF_ADD(k, a, b) p8_prof[k] += (b) - (a)
-#if P8_PROF >= 2
-#define PROF_T2(t) PROF_T(t)
-#define PROF_ADD2(k, a, b) PROF_ADD(k, a, b)
 #else
-#define PROF_T2(t)
-#define PROF_ADD2(k, a, b)
-#endif
-#else
-#define PROF_T2(t)
-#define PROF_ADD2(k, a, b)
 #define PROF_T(t)
 #define PROF_ADD(k, a, b)
 #endif
-void p8_render(int32_t *L, int32_t *R, int frames) {
-  const int nch = E.p.dbl ? 2 : 1;
-  const int pv = mgPerVoice();
+/* ---------------------------------------------------------------- render, on one core or two
+ * A block goes in runs of up to P8_CR samples, from one control() to the next. In each run, first the voices (their
+ * DEGs and DCO edges, into the excitation: two cores, half the voices each), then on core 0 the chains' DEG3s,
+ * rests and noise in their order (one random sequence, as before), then the chains (two cores, half the chains
+ * each), then on core 0 the mix and the chorus. The same arithmetic as one pass a sample: the same output */
+static struct {
+  int len, apos, nch, pv, v1, c1; /* this run: samples, E.apos at its start, DCO channels, MG per voice, splits */
+  uint32_t fires[P8_CR];
+  uint32_t snd[2];                     /* each core's voices' gates */
+  uint8_t aud[2][P8_CR];               /* the chains a core's voices sounded in, a sample */
+  uint8_t run[P8_CR];                  /* the chains that run (not at rest), a sample */
+  int32_t nz[P8_CR][8];                /* the noise, a sample and chain */
+  int32_t e3[P8_CR][8], e3v[P8_CR][8]; /* each chain's DEG3, a sample (run with the voices, core by chain) */
+  int32_t xs[8][P8_CR];                /* each chain's output */
+  int32_t lineQ[2];
 #if P8_PROF
-  for (int k = 0; k < P8_PR_N; k++) {
-    p8_prof[k] = 0;
-  }
-  uint32_t vcfT = 0;
+  uint32_t vcfT;
 #endif
-  for (int n = 0; n < frames; n++) {
-    PROF_T(tv);
-    if ((E.nInt++ & (P8_CR - 1)) == 0) {
-      control();
-    }
-    stepDegs();
-    PROF_T2(td);
-    PROF_ADD2(P8_PR_DEG, tv, td);
+} RN;
+
+static void runVoices(uint32_t k) { /* core k's voices, the whole run */
+  const int i0 = k ? RN.v1 : 0, i1 = k ? E.nv : RN.v1, nch = RN.nch;
+  uint32_t snd = 0;
+  for (int n = 0; n < RN.len; n++) {
+    const int pos = (RN.apos + n) & 31;
+    uint32_t aud = 0;
     for (int j = 0; j < E.nChains; j++) {
-      chain_t *C = &E.chains[j];
-      C->gQ[0] = C->gQ[1] = C->gStep[0] = C->gStep[1] = C->gStepMax[0] = C->gStepMax[1] = 0;
-      C->gUp[0] = C->gUp[1] = C->gDown[0] = C->gDown[1] = 0;
+      exc_t *x = &X[k][j];
+      x->gQ[n][0] = x->gQ[n][1] = x->gStep[n][0] = x->gStep[n][1] = x->gMax[n][0] = x->gMax[n][1] = 0;
+      x->gUp[n][0] = x->gUp[n][1] = x->gDown[n][0] = x->gDown[n][1] = 0;
     }
-    for (int i = 0; i < E.nv; i++) {
+#if P8_PROF >= 2
+    const uint32_t td0 = k ? 0 : ticks();
+#endif
+    for (int i = i0; i < i1; i++) {
+      if (degVoice(i, RN.fires[n], nch)) {
+        snd |= 1u << i;
+      } else {
+        snd &= ~(1u << i);
+      }
+    }
+#if P8_PROF >= 2
+    if (!k) {
+      p8_prof[P8_PR_DEG] += ticks() - td0;
+    }
+#endif
+    for (int i = i0; i < i1; i++) {
       voice_t *v = &E.voices[i];
       if (v->key < 0) {
         continue;
       }
-      chain_t *C = &E.chains[chainOf(i)];
+      const int ci = chainOf(i);
+      exc_t *x = &X[k][ci];
       const int32_t pedBefore = v->gPed;
       if (v->gate) {
         v->gTone = v->gPed = ONE24;
@@ -1483,7 +1541,7 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
       }
       const int audible = v->gTone > 0 || v->gPed > 0;
       if (audible) {
-        C->idle = 0;
+        aud |= 1u << ci;
       }
       for (int c = 0; c < nch; c++) {
         const uint32_t ph0 = v->ph[c], inc = v->inc[c];
@@ -1498,117 +1556,239 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
         const int32_t lv = m24(m24(E.lvCur[c], v->ug), ea);
         const int32_t pedDelta = v->gPed - pedBefore;
         const int32_t ped = m24(P8_PED, v->gPed), pedOn = pedDelta > 1677 ? m24(P8_PED, pedDelta) : 0;
-        const int wave = E.p.wave[c] == 1, grp = E.p.dbl ? c : (v->idx < 4 ? 0 : 1);
+        const int wave = E.p.wave[c] == 1, grp = E.p.dbl ? c : (v->idx < 4 ? 0 : 1), toneOn = v->gTone == ONE24;
         for (int f = 0; f < 4; f++) {
           const int32_t gf = v->g[c][f];
           if (!gf) {
             continue;
           }
-          const int32_t amp = m24(gf, lv), se = m24(amp, v->gTone);
+          const int32_t amp = m24(gf, lv), se = toneOn ? amp : m24(amp, v->gTone); /* (x 1.0: the same) */
           const int s = v->sh[c][f] < v->smax[c] ? v->sh[c][f] : v->smax[c], line = f < 2 ? wave * 2 + f : L_REST;
           const uint32_t a0 = ph0 << s, ai = inc << s, a1 = a0 + ai;
           const uint32_t d = inc >> v->ksh[c];
           if (a1 < a0) { /* rising: the footage counter wraps */
             uint32_t fq = ((a1 >> (v->ksh[c] + s)) << 16) / d;
-            edge(C, se, fq > 65535 ? 65535 : fq, line, grp, v->idx & 3, f, wave, v->n16[c]);
+            edge(x, n, pos, se, fq > 65535 ? 65535 : fq, line, grp, v->idx & 3, f, wave, v->n16[c]);
           }
           const uint32_t b0 = a0 ^ 0x80000000u, b1 = b0 + ai;
           if (b1 < b0) { /* falling: half way */
             uint32_t fq = ((b1 >> (v->ksh[c] + s)) << 16) / d;
-            edge(C, -se, fq > 65535 ? 65535 : fq, line, grp, v->idx & 3, f, wave, v->n16[c]);
+            edge(x, n, pos, -se, fq > 65535 ? 65535 : fq, line, grp, v->idx & 3, f, wave, v->n16[c]);
           }
-          C->naive[line] += (a1 < 0x80000000u ? se : 0) + m24(amp, ped);
+          /* the naive part, Z on (an audible voice: its chain runs this sample) */
+          x->acc[line][(pos + P8_BLEP_Z) & 31] += (a1 < 0x80000000u ? se : 0) + m24(amp, ped);
           if (pedDelta > 1677) { /* pedestal switch-on edge */
-            addStep(C, m24(amp, pedOn), 0, line);
+            addStep(x, pos, m24(amp, pedOn), 0, line);
           }
         }
       }
     }
-    PROF_T(tc);
-    PROF_ADD(P8_PR_VOICE, tv, tc);
-    int32_t sL = 0, sR = 0;
-    const int32_t nsc = E.vc.type ? (E.vc.mode == 2 ? P8_RSQRT[uniN()] : ONE24) : P8_RSQRT[E.nChains];
-    const int32_t noiseA = m24(nsc, P8_NOISE_A), noiseLv = E.p.noiseLv * ONE24 / 15;
-    const int32_t lineQ[2] = {m16(P8_LINEQ[0], E.lvScale), m16(P8_LINEQ[1], E.lvScale)};
-    for (int j = 0; j < E.nChains; j++) {
+    RN.aud[k][n] = (uint8_t)aud;
+    const int f9 = RN.fires[n] >> 9 & 1;
+    for (int j = k ? RN.c1 : 0; j < (k ? E.nChains : RN.c1); j++) { /* the DEG3s of the chains this core runs */
       chain_t *C = &E.chains[j];
-      if (E.vc.type && E.nChains > 1) { /* POLY: a chain silent for 0.25 s rests (its tails are long gone) */
-        if (C->idle > 11025) {
-          continue;
-        }
-        if (++C->idle > 11025) {
-          clear_chain_signal(j);
-          continue;
-        }
+      degChain(C, f9);
+      RN.e3[n][j] = C->e3, RN.e3v[n][j] = C->e3v;
+    }
+  }
+  RN.snd[k] = snd;
+}
+
+static void runChains(uint32_t k) { /* core k's chains, the whole run */
+  const int j0 = k ? RN.c1 : 0, j1 = k ? E.nChains : RN.c1;
+  for (int j = j0; j < j1; j++) {
+    chain_t *C = &E.chains[j];
+    exc_t *xa = &X[0][j], *xb = &X[1][j];
+    const int32_t chainAmp = RN.pv ? E.vAmp[j] : E.ampMod;
+    for (int n = 0; n < RN.len; n++) {
+      if (!(RN.run[n] >> j & 1)) {
+        RN.xs[j][n] = 0;
+        continue;
       }
-      PROF_T2(tl0);
+      const int pos = (RN.apos + n) & 31;
+#if P8_PROF >= 2
+      const uint32_t tl0 = k ? 0 : ticks();
+#endif
       int32_t x = 0;
       for (int l = 0; l < NLINE; l++) { /* footage lines: naive part delayed by Z + residuals, own HP */
-        C->acc[l][(E.apos + P8_BLEP_Z) & 31] += C->naive[l];
-        C->naive[l] = 0;
-        const int32_t xf = C->acc[l][E.apos];
-        C->acc[l][E.apos] = 0;
+        const int32_t xf = xa->acc[l][pos] + xb->acc[l][pos];
+        xa->acc[l][pos] = xb->acc[l][pos] = 0;
         if (l < L_REST) {
+          if (!xf && !C->footHp[l].x1 && !C->footHp[l].y1) {
+            continue; /* a line at rest (the other wave's): out 0, its state as it is */
+          }
           const int32_t yf = bq1_tick(&C->footHp[l], P8_FOOTHP[l], xf);
-          x += yf + m24(lineQ[l >> 1], m24(yf, yf));
+          x += yf + m24(RN.lineQ[l >> 1], m24(yf, yf));
         } else {
           x += xf;
         }
       }
       x += m24(P8_CUBIC, m24(m24(x, x), x));
-      PROF_T2(tl1);
-      PROF_ADD2(P8_PR_LINES, tl0, tl1);
-      if (E.p.noiseLv > 0 && C->e3 > 0) {
-        x += m24(m24(noiseA, m24(C->e3, noiseLv)), gauss24());
+#if P8_PROF >= 2
+      const uint32_t tl1 = k ? 0 : ticks();
+      if (!k) {
+        p8_prof[P8_PR_LINES] += tl1 - tl0;
       }
-      PROF_T2(th0);
+#endif
+      x += RN.nz[n][j];
       x = bq_tick(&C->sec[0], P8_HP2, x);
       x = bq1_tick(&C->sec[1], P8_HP1, x);
+      mergeSteps(C, n);
       x += dipSum(C); /* dips (fitted at cutoff 99) go through the VCF too */
       /* MG1 tremolo after AC coupling: the unipolar DCO / pedestal DC is not modulated */
-      const int32_t chainAmp = pv ? E.vAmp[j] : E.ampMod;
       if (chainAmp != ONE24) {
         x = m24(x, chainAmp);
       }
-      PROF_T(tf0);
-      PROF_ADD2(P8_PR_HP, th0, tf0);
+#if P8_PROF
+      const uint32_t tf0 = k ? 0 : ticks();
+#endif
+#if P8_PROF >= 2
+      if (!k) {
+        p8_prof[P8_PR_HP] += tf0 - tl1;
+      }
+#endif
       x = bq_tick(&C->rlp, P8_RLP, vcf(C, x));
 #if P8_PROF
-      PROF_T(tf1);
-      vcfT += tf1 - tf0;
-#endif
-      sL += m24(C->gl, x);
-      sR += m24(C->gr, x);
-    }
-    E.apos = (E.apos + 1) & 31;
-    PROF_T(th);
-    if (!E.stereo) {
-      sR = sL;
-    }
-    E.chMix += m30((E.p.chorus ? ONE30 : 0) - E.chMix, P8_CH_ATT);
-    if (E.chMix > 1074) {
-      E.chActive = 1;
-      chorusTick(&sL, sR, &sR);
-    } else {
-      E.chMix = 0;
-      if (E.chActive) {
-        E.chActive = 0;
-        for (int i = 0; i < 512; i++) {
-          E.chBuf[i] = 0;
-        }
-        E.chPos = 0, E.chEnv = 0;
-        bq_clear(&E.chHp), bq_clear(&E.chLp1), bq_clear(&E.chLp2), bq_clear(&E.chLp3);
+      if (!k) {
+        RN.vcfT += ticks() - tf0;
       }
+#endif
+      RN.xs[j][n] = x;
     }
-    L[n] = sL;
-    R[n] = sR;
+  }
+}
+
+#if defined(FOMA_SECOND_CORE) && FOMA_SECOND_CORE
+static int twoCores(void (*fn)(uint32_t)) { /* fn(1) on the second core while this one does fn(0) */
+  if (!core2_run(fn, 1)) {
+    return 0;
+  }
+  fn(0);
+  if (core2_wait() < 0) {
+    fn(1); /* (it stopped for good: a misread, a fault) */
+  }
+  return 1;
+}
+#else
+static int twoCores(void (*fn)(uint32_t)) {
+  (void)fn;
+  return 0;
+}
+#endif
+static void both(void (*fn)(uint32_t), int split) { /* split: core 1 has work */
+  if (!split || !twoCores(fn)) {
+    fn(0), fn(1);
+  }
+}
+
+void p8_render(int32_t *L, int32_t *R, int frames) {
+  RN.nch = E.p.dbl ? 2 : 1;
+  RN.pv = mgPerVoice();
+#if P8_PROF
+  for (int k = 0; k < P8_PR_N; k++) {
+    p8_prof[k] = 0;
+  }
+  RN.vcfT = 0;
+#endif
+  const int rests = E.vc.type && E.nChains > 1;
+  for (int n0 = 0; n0 < frames;) {
+    PROF_T(tv);
+    if ((E.nInt & (P8_CR - 1)) == 0) {
+      control();
+    }
+    PROF_T(tk);
+    PROF_ADD(P8_PR_CTRL, tv, tk);
+    const int len = (int)(P8_CR - (E.nInt & (P8_CR - 1))) < frames - n0 ? (int)(P8_CR - (E.nInt & (P8_CR - 1))) : frames - n0;
+    E.nInt += (uint32_t)len;
+    RN.len = len, RN.apos = E.apos;
+    RN.lineQ[0] = m16(P8_LINEQ[0], E.lvScale), RN.lineQ[1] = m16(P8_LINEQ[1], E.lvScale);
+    for (int n = 0; n < len; n++) {
+      RN.fires[n] = degFires();
+    }
+    /* the voices: core 1 the upper half (voices only write their own state and their core's excitation) */
+    RN.v1 = E.nv / 2;
+    RN.c1 = (E.nChains + 1) / 2;
+    both(runVoices, RN.v1 < E.nv);
+    E.sounding = RN.snd[0] | RN.snd[1];
+    PROF_T(tc);
+    PROF_ADD(P8_PR_VOICE, tv, tc);
+    /* the chains' rests and noise, in the order of one pass a sample */
+    const int32_t nsc = E.vc.type ? (E.vc.mode == 2 ? P8_RSQRT[uniN()] : ONE24) : P8_RSQRT[E.nChains];
+    const int32_t noiseA = m24(nsc, P8_NOISE_A), noiseLv = E.p.noiseLv * ONE24 / 15;
+#if P8_PROF >= 2
+    const uint32_t tp0 = ticks();
+#endif
+    for (int n = 0; n < len; n++) {
+      const uint32_t aud = RN.aud[0][n] | RN.aud[1][n];
+      uint32_t run = 0;
+      for (int j = 0; j < E.nChains; j++) {
+        chain_t *C = &E.chains[j];
+        C->e3 = RN.e3[n][j], C->e3v = RN.e3v[n][j]; /* (as of this sample: a rest reads them) */
+        RN.nz[n][j] = 0;
+        if (aud >> j & 1) {
+          C->idle = 0;
+        }
+        if (rests) { /* POLY: a chain silent for 0.25 s rests (its tails are long gone) */
+          if (C->idle > 11025) {
+            continue;
+          }
+          if (++C->idle > 11025) {
+            clear_chain_state(j);
+            continue;
+          }
+        }
+        run |= 1u << j;
+        if (E.p.noiseLv > 0 && C->e3 > 0) {
+          RN.nz[n][j] = m24(m24(noiseA, m24(C->e3, noiseLv)), gauss24());
+        }
+      }
+      RN.run[n] = (uint8_t)run;
+    }
+#if P8_PROF >= 2
+    p8_prof[P8_PR_PRE] += ticks() - tp0;
+#endif
+    /* the chains: core 1 the upper half */
+    both(runChains, RN.c1 < E.nChains);
+    PROF_T(th);
+    for (int n = 0; n < len; n++) {
+      int32_t sL = 0, sR = 0;
+      for (int j = 0; j < E.nChains; j++) {
+        if (RN.run[n] >> j & 1) {
+          const chain_t *C = &E.chains[j];
+          sL += m24(C->gl, RN.xs[j][n]);
+          sR += m24(C->gr, RN.xs[j][n]);
+        }
+      }
+      if (!E.stereo) {
+        sR = sL;
+      }
+      E.chMix += m30((E.p.chorus ? ONE30 : 0) - E.chMix, P8_CH_ATT);
+      if (E.chMix > 1074) {
+        E.chActive = 1;
+        chorusTick(&sL, sR, &sR);
+      } else {
+        E.chMix = 0;
+        if (E.chActive) {
+          E.chActive = 0;
+          for (int i = 0; i < 512; i++) {
+            E.chBuf[i] = 0;
+          }
+          E.chPos = 0, E.chEnv = 0;
+          bq_clear(&E.chHp), bq_clear(&E.chLp1), bq_clear(&E.chLp2), bq_clear(&E.chLp3);
+        }
+      }
+      L[n0 + n] = sL;
+      R[n0 + n] = sR;
+    }
+    E.apos = (E.apos + len) & 31;
+    n0 += len;
     PROF_T(te);
     PROF_ADD(P8_PR_CHAIN, tc, th);
     PROF_ADD(P8_PR_CHORUS, th, te);
   }
 #if P8_PROF
-  p8_prof[P8_PR_CHAIN] -= vcfT;
-  p8_prof[P8_PR_VCF] = vcfT;
+  p8_prof[P8_PR_CHAIN] -= RN.vcfT;
+  p8_prof[P8_PR_VCF] = RN.vcfT;
 #endif
 }
 
