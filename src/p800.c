@@ -1364,10 +1364,25 @@ static void chorusTick(int32_t *y, int32_t yR, int32_t *outR) {
 }
 
 /* ---------------------------------------------------------------- one block */
+#if P8_PROF
+uint32_t p8_prof[P8_PR_N];
+#define PROF_T(t) const uint32_t t = ticks()
+#define PROF_ADD(k, a, b) p8_prof[k] += (b) - (a)
+#else
+#define PROF_T(t)
+#define PROF_ADD(k, a, b)
+#endif
 void p8_render(int32_t *L, int32_t *R, int frames) {
   const int nch = E.p.dbl ? 2 : 1;
   const int pv = mgPerVoice();
+#if P8_PROF
+  for (int k = 0; k < P8_PR_N; k++) {
+    p8_prof[k] = 0;
+  }
+  uint32_t vcfT = 0;
+#endif
   for (int n = 0; n < frames; n++) {
+    PROF_T(tv);
     if ((E.nInt++ & (P8_CR - 1)) == 0) {
       control();
     }
@@ -1406,6 +1421,7 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
         }
         const int32_t lv = m24(m24(E.lvCur[c], v->ug), ea);
         const int32_t pedDelta = v->gPed - pedBefore;
+        const int32_t ped = m24(P8_PED, v->gPed), pedOn = pedDelta > 1677 ? m24(P8_PED, pedDelta) : 0;
         const int wave = E.p.wave[c] == 1, grp = E.p.dbl ? c : (v->idx < 4 ? 0 : 1);
         for (int f = 0; f < 4; f++) {
           const int32_t gf = v->g[c][f];
@@ -1425,15 +1441,19 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
             uint32_t fq = ((b1 >> (v->ksh[c] + s)) << 16) / d;
             edge(C, -se, fq > 65535 ? 65535 : fq, line, grp, v->idx & 3, f, wave, v->n16[c]);
           }
-          C->naive[line] += (a1 < 0x80000000u ? se : 0) + m24(amp, m24(P8_PED, v->gPed));
+          C->naive[line] += (a1 < 0x80000000u ? se : 0) + m24(amp, ped);
           if (pedDelta > 1677) { /* pedestal switch-on edge */
-            addStep(C, m24(amp, m24(P8_PED, pedDelta)), 0, line);
+            addStep(C, m24(amp, pedOn), 0, line);
           }
         }
       }
     }
+    PROF_T(tc);
+    PROF_ADD(P8_PR_VOICE, tv, tc);
     int32_t sL = 0, sR = 0;
     const int32_t nsc = E.vc.type ? (E.vc.mode == 2 ? P8_RSQRT[uniN()] : ONE24) : P8_RSQRT[E.nChains];
+    const int32_t noiseA = m24(nsc, P8_NOISE_A), noiseLv = E.p.noiseLv * ONE24 / 15;
+    const int32_t lineQ[2] = {m16(P8_LINEQ[0], E.lvScale), m16(P8_LINEQ[1], E.lvScale)};
     for (int j = 0; j < E.nChains; j++) {
       chain_t *C = &E.chains[j];
       if (E.vc.type && E.nChains > 1) { /* POLY: a chain silent for 0.25 s rests (its tails are long gone) */
@@ -1453,14 +1473,14 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
         C->acc[l][E.apos] = 0;
         if (l < L_REST) {
           const int32_t yf = bq1_tick(&C->footHp[l], P8_FOOTHP[l], xf);
-          x += yf + m24(m16(P8_LINEQ[l >> 1], E.lvScale), m24(yf, yf));
+          x += yf + m24(lineQ[l >> 1], m24(yf, yf));
         } else {
           x += xf;
         }
       }
       x += m24(P8_CUBIC, m24(m24(x, x), x));
       if (E.p.noiseLv > 0 && C->e3 > 0) {
-        x += m24(m24(m24(nsc, P8_NOISE_A), m24(C->e3, E.p.noiseLv * ONE24 / 15)), gauss24());
+        x += m24(m24(noiseA, m24(C->e3, noiseLv)), gauss24());
       }
       x = bq_tick(&C->sec[0], P8_HP2, x);
       x = bq1_tick(&C->sec[1], P8_HP1, x);
@@ -1470,11 +1490,17 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
       if (chainAmp != ONE24) {
         x = m24(x, chainAmp);
       }
+      PROF_T(tf0);
       x = bq_tick(&C->rlp, P8_RLP, vcf(C, x));
+#if P8_PROF
+      PROF_T(tf1);
+      vcfT += tf1 - tf0;
+#endif
       sL += m24(C->gl, x);
       sR += m24(C->gr, x);
     }
     E.apos = (E.apos + 1) & 31;
+    PROF_T(th);
     if (!E.stereo) {
       sR = sL;
     }
@@ -1495,7 +1521,14 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
     }
     L[n] = sL;
     R[n] = sR;
+    PROF_T(te);
+    PROF_ADD(P8_PR_CHAIN, tc, th);
+    PROF_ADD(P8_PR_CHORUS, th, te);
   }
+#if P8_PROF
+  p8_prof[P8_PR_CHAIN] -= vcfT;
+  p8_prof[P8_PR_VCF] = vcfT;
+#endif
 }
 
 uint32_t p8_voices_sounding(void) { return E.sounding; }

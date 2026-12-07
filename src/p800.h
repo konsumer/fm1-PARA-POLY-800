@@ -116,6 +116,14 @@ int p8_fold_key(int n);
 void p8_render(int32_t *L, int32_t *R, int n); /* n <= 256, Q24 (1 << 24 = full scale) */
 uint32_t p8_voices_sounding(void);             /* bit i: voice i's gate is open (any thread: for the screen) */
 int p8_voice_key(int i);
+#if P8_PROF /* firmware.json "cflags" -DP8_PROF=1: where audio()'s time goes, in ticks() */
+enum { P8_PR_VOICE, /* DEGs, MGs, DCO edges */
+       P8_PR_CHAIN, /* footage lines, HP, noise, dips */
+       P8_PR_VCF,
+       P8_PR_CHORUS,
+       P8_PR_N };
+extern uint32_t p8_prof[P8_PR_N]; /* this block's, added up */
+#endif
 
 /* ---- delay and reverb (p800_fx.c): the original's FX, at half rate */
 void p8fx_init(void);

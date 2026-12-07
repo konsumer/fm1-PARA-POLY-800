@@ -34,7 +34,8 @@ which). A section button jumps to its page; pressed again, to that section's nex
 - **MIDI in** (USB, TRS), as the original: notes on any channel, pitch bend (the Poly-800's measured curve), CC1
   (joystick: MG→DCO), CC64 sustain, CC120 all sound off, CC123 all notes off. A MIDI clock drives synced MGs; without
   one they follow the tempo on the UNISON page. The keys go out over USB MIDI.
-- The VOICE page shows the CPU load of the sound (POLY filter, 8 voices, delay and reverb is the heaviest case).
+- The VOICE page shows the CPU load of the sound over the last half second, mean / worst block (POLY filter, 8
+  voices, delay and reverb is the heaviest case). Over 100 % the sound breaks up.
 
 ## The port
 
@@ -56,6 +57,10 @@ Only Docker is needed:
 ./fm1 dev          # http://localhost:8000: the emulator, the installer, the rescue; rebuilds when you save
 ./fm1 build        # build/para-poly-800-VERSION.fwsc
 ```
+
+To see where the time goes, build with `"cflags": {"src/*.c": ["-DP8_PROF=1"]}` in firmware.json: the VOICE page
+then shows each part's share of the time (V voices (DEGs, MGs, DCO edges), N footage lines, HP, noise and dips,
+F VCF, C chorus, X delay and reverb).
 
 The firmware is in `src/`; what it can call is in [platform/fm1.h](platform/fm1.h). Name, version and package
 identity: [firmware.json](firmware.json). The rules of the chip (no floats, keep `audio()` short, ...) are in

@@ -240,7 +240,13 @@ static void ev(int type, int a, int b) {
 static p8_patch_t apatch; /* the sound audio() plays */
 static int32_t gainTarget = 1 << 24, gainCur = 1 << 24;
 static int32_t bufL[256], bufR[256];
-static volatile uint32_t cpuLoad; /* audio()'s share of the time, % x 10 */
+/* audio()'s share of the time, % x 10, since loop() last took it (cpuTake): the mean and the worst block */
+static volatile uint32_t cpuSum, cpuN, cpuPeak, cpuTake;
+#if P8_PROF
+enum { PR_FX = P8_PR_N,
+       PR_N };
+static volatile uint32_t profSum[PR_N], profFrames; /* ticks() per section, frames, since cpuTake */
+#endif
 static volatile uint8_t beat;
 
 static int32_t db_gain(int db10) { /* 10^(dB / 20), Q24, -24..+6 dB (the original: at most +6) */
@@ -334,15 +340,24 @@ static int32_t soft_limit(int32_t x) {         /* the original's output stage: l
 }
 
 void audio(int32_t *out, uint32_t frames) {
-  const uint32_t t0 = micros();
-  static uint32_t ticks;
+  const uint32_t t0 = ticks();
+  static uint32_t clk;
   static int running;
+  if (cpuTake) { /* loop() has read the meter: start the next half second */
+    cpuTake = 0, cpuSum = cpuN = cpuPeak = 0;
+#if P8_PROF
+    for (int k = 0; k < PR_N; k++) {
+      profSum[k] = 0;
+    }
+    profFrames = 0;
+#endif
+  }
   apply_events();
 #if FOMA_MIDI_CLOCK
   const clock_event_t *cev;
   for (int n = clock_events(&cev), i = 0; i < n; i++) {
     if (cev[i].what == CLOCK_START) {
-      running = 1, ticks = 0;
+      running = 1, clk = 0;
       p8_clock_tick(0);
     } else if (cev[i].what == CLOCK_CONTINUE) {
       running = 1;
@@ -350,16 +365,27 @@ void audio(int32_t *out, uint32_t frames) {
       running = 0;
     } else if (cev[i].what == CLOCK_TICK) {
       if (running) {
-        p8_clock_tick(++ticks);
+        p8_clock_tick(++clk);
       }
-      beat = ticks % 24 < 6;
+      beat = clk % 24 < 6;
     }
   }
 #endif
   for (uint32_t done = 0; done < frames;) {
     uint32_t n = frames - done > 256 ? 256 : frames - done;
     p8_render(bufL, bufR, (int)n);
+#if P8_PROF
+    const uint32_t fx0 = ticks();
     p8fx_process(bufL, bufR, (int)n);
+    const uint32_t fx1 = ticks();
+    for (int k = 0; k < P8_PR_N; k++) {
+      profSum[k] += p8_prof[k];
+    }
+    profSum[PR_FX] += fx1 - fx0;
+    profFrames += n;
+#else
+    p8fx_process(bufL, bufR, (int)n);
+#endif
     for (uint32_t i = 0; i < n; i++) {
       gainCur += (int32_t)(((int64_t)(gainTarget - gainCur) * 4858552) >> 30); /* 5 ms */
       const int32_t l = soft_limit((int32_t)(((int64_t)bufL[i] * gainCur) >> 24));
@@ -369,9 +395,13 @@ void audio(int32_t *out, uint32_t frames) {
     }
     done += n;
   }
-  /* 44.1 kHz: a frame is 22.68 us */
-  const uint32_t us = micros() - t0, avail = frames * 2268 / 100;
-  cpuLoad = avail ? us * 1000 / avail : 0;
+  /* 44.1 kHz: a frame is 544.2 ticks() */
+  const uint32_t used = ticks() - t0, avail = frames * 5442 / 10;
+  const uint32_t load = avail ? (uint32_t)((uint64_t)used * 1000 / avail) : 0;
+  cpuSum += load, cpuN++;
+  if (load > cpuPeak) {
+    cpuPeak = load;
+  }
 }
 
 /* ---------------------------------------------------------------- loop() side: notes, as the original's Core */
@@ -704,24 +734,57 @@ static void draw_visual(void) { /* y 182..239: the envelope (ENV), else the voic
   voices_shown = snd;
   cpu_shown = -1;
 }
-static void draw_cpu(void) {
-  if (PAGES[page].sec != SEC_VOICE) {
+static void draw_cpu(void) { /* "CPU mean/peak%" over the last half second */
+  if (PAGES[page].sec != SEC_VOICE || !cpuN || cpuTake) {
     return;
   }
-  const int c = (int)(cpuLoad / 10);
-  if (c == cpu_shown) {
+  const int avg = (int)(cpuSum / cpuN / 10), pk = (int)(cpuPeak / 10);
+#if P8_PROF
+  int pr[PR_N];
+  {
+    const uint32_t budget = profFrames * 544u; /* ticks() per frame: 24 MHz / 44.1 kHz */
+    for (int k = 0; k < PR_N; k++) {
+      pr[k] = budget ? (int)((uint64_t)profSum[k] * 100u / budget) : 0;
+    }
+  }
+#endif
+  cpuTake = 1;
+  if (avg * 1000 + pk == cpu_shown) {
     return;
   }
-  cpu_shown = c;
-  char s[16] = "CPU ";
-  format_int(s + 4, c);
-  int i = 0;
+  cpu_shown = avg * 1000 + pk;
+  char s[24] = "CPU ";
+  int i = 4;
+  format_int(s + i, avg);
+  while (s[i]) {
+    i++;
+  }
+  s[i++] = '/';
+  format_int(s + i, pk);
   while (s[i]) {
     i++;
   }
   s[i++] = '%', s[i] = 0;
   rect(150, 222, 90, 16, BLACK);
-  text(SCREEN_W - 4 - text_width(s, FONT_SMALL), 222, s, c > 85 ? ACCENT : DIM, FONT_SMALL);
+  text(SCREEN_W - 4 - text_width(s, FONT_SMALL), 222, s, pk > 85 ? ACCENT : DIM, FONT_SMALL);
+#if P8_PROF /* voices, chains, VCF, chorus, FX: % of the time */
+  {
+    static const char L[PR_N] = {'V', 'N', 'F', 'C', 'X'};
+    char t[40];
+    int n = 0;
+    for (int k = 0; k < PR_N; k++) {
+      t[n++] = L[k];
+      format_int(t + n, pr[k]);
+      while (t[n]) {
+        n++;
+      }
+      t[n++] = ' ';
+    }
+    t[n - 1] = 0;
+    rect(0, 222, 150, 16, BLACK);
+    text(4, 222, t, DIM, FONT_SMALL);
+  }
+#endif
 }
 static void draw_all(void) {
   draw_header();
