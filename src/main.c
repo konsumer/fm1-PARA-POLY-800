@@ -516,6 +516,102 @@ static void load_patch(const p8_patch_t *pt, int prog) {
   dirty = 1;
   dirtyAt = millis();
 }
+#if P8_BENCH
+/* ---------------------------------------------------------------- the bench (firmware.json "cflags":
+ * -DP8_BENCH=1 -DP8_PROF=1, run by tools/bench.py): every factory sound with an 8-note chord, then the heavy set-ups,
+ * over and over; one line each to the computer:
+ *   R name notes mean peak V N F C X    (load in % x 10 of the real-time budget; sections in % x 10 too) */
+#if !P8_PROF
+#error "P8_BENCH needs P8_PROF"
+#endif
+#include "bench.h"
+enum { B_FORCED = 6,
+       B_N = 128 + B_FORCED };
+static const char *const B_FORCED_NAME[B_FORCED] = {"idle", "A11-para", "A11-poly", "A11-poly-fx", "A11-poly-fx-ch",
+                                                    "A11-uni8-poly-fx-ch"};
+static void bench_patch(int s, p8_patch_t *pt, char *name, int *notes) {
+  if (s < 128) {
+    *pt = *program_patch(s);
+    prog_label(name, s);
+    *notes = 8;
+    return;
+  }
+  const int f = s - 128;
+  const char *n = B_FORCED_NAME[f];
+  int i = 0;
+  for (; n[i]; i++) {
+    name[i] = n[i];
+  }
+  name[i] = 0;
+  *pt = P8_FACTORY[0][0];
+  *notes = f == 0 ? 0 : 8;
+  int8_t *v = pt->v;
+  v[P8_P_V_MODE] = f == 5 ? 2 : 0; /* poly, or unison of 8 */
+  v[P8_P_V_UNIN] = 8;
+  v[P8_P_V_VCF] = f >= 2;
+  v[P8_P_DL_ON] = v[P8_P_RV_ON] = f >= 3;
+  v[P8_P_DL_TYPE] = 1, v[P8_P_RV_TYPE] = 1;
+  v[P8_P_CHORUS] = f >= 4 ? 1 : v[P8_P_CHORUS];
+  if (f == 1) {
+    v[P8_P_V_VCF] = 0, v[P8_P_DL_ON] = v[P8_P_RV_ON] = 0;
+  }
+}
+static void bench_step(void) {
+  static const int CHORD[8] = {48, 52, 55, 59, 60, 64, 67, 71};
+  static int s = -1, phase, notes;
+  static uint32_t at;
+  static char name[24];
+  const uint32_t now = millis();
+  const int forced = s >= 128;
+  if (s < 0) { /* a pass begins */
+    bench_puts("BEGIN PARA-POLY-800 V N F C X\n");
+    s = 0, phase = 0;
+  }
+  if (phase == 0) { /* load the sound, play the chord */
+    p8_patch_t pt;
+    bench_patch(s, &pt, name, &notes);
+    ev(EV_ALL_SOUND_OFF, 0, 0);
+    while (pendingBusy) {
+    }
+    pending = pt;
+    pendingBusy = 1;
+    ev(EV_LOAD, 0, 0);
+    for (int i = 0; i < notes; i++) {
+      ev(EV_NOTE_ON, CHORD[i], 0);
+    }
+    at = now, phase = 1;
+  } else if (phase == 1 && now - at >= (forced ? 1000u : 300u)) { /* settled: measure from here */
+    cpuTake = 1;
+    at = now, phase = 2;
+  } else if (phase == 2 && now - at >= (forced ? 3000u : 700u) && !cpuTake && cpuN) {
+    const uint32_t budget = profFrames * 544u;
+    bench_puts("R "), bench_puts(name), bench_puts(" "), bench_int(notes), bench_puts(" ");
+    bench_int((int32_t)(cpuSum / cpuN)), bench_puts(" "), bench_int((int32_t)cpuPeak);
+    for (int k = 0; k < PR_N; k++) {
+      bench_puts(" ");
+      bench_int(budget ? (int32_t)((uint64_t)profSum[k] * 1000u / budget) : 0);
+    }
+    bench_puts("\n");
+    ev(EV_ALL_SOUND_OFF, 0, 0);
+    if (++s == B_N) {
+      bench_puts("END\n");
+      s = -1;
+    }
+    phase = 0;
+  }
+  {
+    static int shown = -2;
+    if (shown != s) {
+      shown = s;
+      char t[32] = "BENCH ";
+      format_int(t + 6, s < 0 ? 0 : s + 1);
+      rect(0, 100, SCREEN_W, 20, BLACK);
+      text(10, 100, t, WHITE, FONT_SMALL);
+    }
+  }
+  bench_pump();
+}
+#endif
 static int value_of(int c) {
   switch (c) {
     case V_DELAY:
@@ -838,6 +934,10 @@ void setup(void) {
 }
 
 void loop(void) {
+#if P8_BENCH
+  bench_step();
+  return;
+#endif
   static uint8_t held[KEY_COUNT];
   uint8_t st, d1, d2;
 
