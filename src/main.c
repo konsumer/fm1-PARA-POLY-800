@@ -521,9 +521,6 @@ static void load_patch(const p8_patch_t *pt, int prog) {
  * -DP8_BENCH=1 -DP8_PROF=1, run by tools/bench.py): every factory sound with an 8-note chord, then the heavy set-ups,
  * over and over; one line each to the computer:
  *   R name notes mean peak V N F C X    (load in % x 10 of the real-time budget; sections in % x 10 too) */
-#if !P8_PROF
-#error "P8_BENCH needs P8_PROF"
-#endif
 #include "bench.h"
 enum { B_FORCED = 6,
        B_N = 128 + B_FORCED };
@@ -564,10 +561,15 @@ static void bench_step(void) {
   const uint32_t now = millis();
   const int forced = s >= 128;
   if (s < 0) { /* a pass begins */
-    bench_puts("BEGIN PARA-POLY-800 V N F C X\n");
-    s = 0, phase = 0;
+    bench_puts("BEGIN PARA-POLY-800 " P8_PR_LABELS " X\n");
+    bench_micro();
+    s = P8_BENCH == 2 ? 128 : 0, phase = 4, at = now; /* 2: the set-ups only */
   }
-  if (phase == 0) { /* load the sound, play the chord */
+  if (phase == 4) { /* the header out before any sound */
+    if (bench_r == bench_w && now - at >= 100u) {
+      phase = 0;
+    }
+  } else if (phase == 0) { /* load the sound, play the chord */
     p8_patch_t pt;
     bench_patch(s, &pt, name, &notes);
     ev(EV_ALL_SOUND_OFF, 0, 0);
@@ -584,15 +586,20 @@ static void bench_step(void) {
     cpuTake = 1;
     at = now, phase = 2;
   } else if (phase == 2 && now - at >= (forced ? 3000u : 700u) && !cpuTake && cpuN) {
-    const uint32_t budget = profFrames * 544u;
     bench_puts("R "), bench_puts(name), bench_puts(" "), bench_int(notes), bench_puts(" ");
     bench_int((int32_t)(cpuSum / cpuN)), bench_puts(" "), bench_int((int32_t)cpuPeak);
+#if P8_PROF /* the sections (without it: the load alone, no timer reads in the engine) */
+    const uint32_t budget = profFrames * 544u;
     for (int k = 0; k < PR_N; k++) {
       bench_puts(" ");
       bench_int(budget ? (int32_t)((uint64_t)profSum[k] * 1000u / budget) : 0);
     }
+#endif
     bench_puts("\n");
     ev(EV_ALL_SOUND_OFF, 0, 0);
+    at = now, phase = 3;
+  } else if (phase == 3 && bench_r == bench_w && now - at >= 100u) {
+    /* sent while quiet: an overloaded audio() leaves no time for USB */
     if (++s == B_N) {
       bench_puts("END\n");
       s = -1;
@@ -865,11 +872,11 @@ static void draw_cpu(void) { /* "CPU mean/peak%" over the last half second */
   text(SCREEN_W - 4 - text_width(s, FONT_SMALL), 222, s, pk > 85 ? ACCENT : DIM, FONT_SMALL);
 #if P8_PROF /* voices, chains, VCF, chorus, FX: % of the time */
   {
-    static const char L[PR_N] = {'V', 'N', 'F', 'C', 'X'};
-    char t[40];
+    static const char L[] = P8_PR_LABELS " X"; /* a letter each, spaced */
+    char t[64];
     int n = 0;
     for (int k = 0; k < PR_N; k++) {
-      t[n++] = L[k];
+      t[n++] = L[2 * k];
       format_int(t + n, pr[k]);
       while (t[n]) {
         n++;

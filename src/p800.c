@@ -157,8 +157,9 @@ enum { D_ATTACK,
 typedef struct {
   int U, stage, type, cnt, step, target, period, pc, dir;
   int32_t lp; /* smoothed DAC (E = 255 - U), Q16 */
+  int sU;     /* lp has settled on this U (its smoothing step is 0): nothing to do until U moves; -1 not settled */
 } degch_t;
-static const degch_t DEGCH0 = {255, D_IDLE, 0, 0, 0, 0, 1, 0, 0, 0};
+static const degch_t DEGCH0 = {255, D_IDLE, 0, 0, 0, 0, 1, 0, 0, 0, -1};
 
 static void dc_begin(degch_t *g, stage_t s, int st) {
   g->stage = st, g->type = s.type, g->cnt = s.count, g->step = s.step, g->target = s.target;
@@ -226,7 +227,17 @@ static void dc_tick(degch_t *g, const degtab_t *t) {
     }
   }
 }
-static inline void dc_smooth(degch_t *g) { g->lp += m30(((255 - g->U) << 16) - g->lp, P8_A_DEG); }
+static inline void dc_smooth(degch_t *g) {
+  if (g->U == g->sU) {
+    return; /* settled: the step below is 0 */
+  }
+  const int32_t d = m30(((255 - g->U) << 16) - g->lp, P8_A_DEG);
+  if (d) {
+    g->lp += d, g->sU = -1;
+  } else {
+    g->sU = g->U;
+  }
+}
 static inline int32_t deg_amp(int32_t lp) { /* VCA law of the smoothed DAC, Q24 */
   int i = lp >> 16, f = (lp >> 8) & 255;
   if (i < 0) {
@@ -287,6 +298,7 @@ typedef struct {
   int32_t gQ[2], gStep[2], gStepMax[2], gStepT[2];
   int gUp[2], gDown[2], gStepCh[2], gStepW[2], gStepN[2];
   int32_t vs[4], cutCur, kCur; /* VCF states Q24, cutoff Q16, k Q24 */
+  int32_t co[4];               /* P8_VCF_ONEPASS: the stages' gains from the last sample (0: not yet) */
   int lastKey;
   degch_t e3ch;
   int32_t e3, e3v; /* noise VCA Q24, VCF CV Q16 */
@@ -305,6 +317,7 @@ static struct {
   chain_t chains[8];
   degtab_t degTab[3];
   int32_t degPh; /* Q8 samples */
+  int degNx;     /* 1 + the first DEG slot after degPh (0: not known yet) */
   int32_t lvCur[2];
   int32_t resonanceTarget;          /* Q24 */
   int32_t bendTarget, bendCur, a4c; /* cents Q8 */
@@ -554,7 +567,7 @@ static void clear_chain_signal(int j) {
   bq_clear(&C->sec[1]);
   bq_clear(&C->rlp);
   for (int i = 0; i < 4; i++) {
-    C->vs[i] = 0;
+    C->vs[i] = C->co[i] = 0;
   }
   C->ndip = 0;
   C->cutCur = C->cutTgt = cutTarget(j);
@@ -1101,28 +1114,42 @@ static void control(void) {
 }
 
 /* ---------------------------------------------------------------- the CPU's DEG timer: which slots fire now */
-static uint32_t degFires(void) {
-  static int32_t slot_o[16];
+static uint32_t degFires(void) { /* the slots whose time falls in this sample (one at most: they are ~15 apart) */
+  static int32_t slot_o[17];
   static int init;
   if (!init) {
     for (int s = 0; s < 16; s++) {
       slot_o[s] = s * P8_DEG_TICK_Q8 / 16;
     }
+    slot_o[16] = P8_DEG_TICK_Q8; /* (a stop: above any phase) */
     init = 1;
   }
   const int32_t p0 = E.degPh;
+  int s = E.degNx - 1;
+  if (s < 0) {
+    for (s = 0; slot_o[s] <= p0; s++) {
+    }
+  }
   E.degPh += 256;
   const int wrap = E.degPh >= P8_DEG_TICK_Q8;
   if (wrap) {
     E.degPh -= P8_DEG_TICK_Q8;
   }
+  const int32_t p1 = E.degPh;
   uint32_t m = 0;
-  for (int s = 0; s < 16; s++) {
-    const int32_t o = slot_o[s];
-    if (wrap ? (o > p0 || o <= E.degPh) : (o > p0 && o <= E.degPh)) {
+  if (wrap) { /* the slots after p0, then those up to p1 in the next tick */
+    for (; s < 16; s++) {
+      m |= 1u << s;
+    }
+    for (s = 0; slot_o[s] <= p1; s++) {
+      m |= 1u << s;
+    }
+  } else {
+    for (; slot_o[s] <= p1; s++) {
       m |= 1u << s;
     }
   }
+  E.degNx = s + 1;
   return m;
 }
 static int degSlot(int k) { return k < 5 ? k : k + 1; } /* voice channel k -> timer slot (DEG3: slot 9) */
@@ -1294,6 +1321,43 @@ static int32_t vcf(chain_t *C, int32_t x) {
   const int32_t G = P8_VCFG[ci] + (int32_t)(((int64_t)(P8_VCFG[ci + 1] - P8_VCFG[ci]) * cf) >> 8);
   const int32_t gain = P8_VCFGAIN[ci] + (((P8_VCFGAIN[ci + 1] - P8_VCFGAIN[ci]) * cf) >> 8);
   const int32_t G16 = G >> 14, one_G16 = ONE16 - G16;
+#if P8_VCF_ONEPASS /* one solve a sample, with the stages' current-limited gains from the last sample */
+  int32_t *vs = C->vs, *co = C->co, output;
+  if (!co[0]) {
+    co[0] = co[1] = co[2] = co[3] = G;
+  }
+  {
+    int64_t stateSum = 0;
+    int32_t cascade = ONE30;
+    for (int i = 3; i >= 0; --i) {
+      stateSum += (int64_t)m30(cascade, ONE30 - co[i]) * vs[i];
+      cascade = m30(cascade, co[i]);
+    }
+    const int32_t num = (int32_t)(((int64_t)cascade * x + stateSum) >> 30);
+    const uint32_t den = (uint32_t)ONE16 + (uint32_t)(((int64_t)feedback * cascade) >> 38);
+    const uint32_t rec = 0xFFFFFFFFu / den;
+    const int32_t last = (int32_t)(((int64_t)num * rec) >> 16);
+    output = x - m24(feedback, last);
+    for (int i = 0; i < 4; ++i) {
+      const int32_t change = m30(output - vs[i], co[i]);
+      const int32_t voltage = vs[i] + change;
+      const int32_t d = m16(output - voltage, P8_OTA_DRIVE);
+      int32_t comp;
+      const int32_t ad = absi(d);
+      if (ad >= 8 * ONE24) {
+        comp = ad >> 8;
+      } else {
+        const int32_t y = m24(d, d) >> 14;
+        const int yi = y >> 8, yf = y & 255;
+        comp = P8_SQRT1P[yi] + (((P8_SQRT1P[yi + 1] - P8_SQRT1P[yi]) * yf) >> 8);
+      }
+      const uint32_t dn = (uint32_t)G16 + (uint32_t)(((int64_t)one_G16 * comp) >> 16);
+      co[i] = (int32_t)(((uint32_t)G16 << 15) / (dn ? dn : 1)) << 15;
+      vs[i] = sat(voltage + change, 64 * ONE24);
+      output = voltage;
+    }
+  }
+#else
   int32_t *vs = C->vs, co[4] = {G, G, G, G}, output = 0;
   for (int pass = 0; pass < 2; ++pass) {
     int64_t stateSum = 0;
@@ -1329,6 +1393,7 @@ static int32_t vcf(chain_t *C, int32_t x) {
       output = voltage;
     }
   }
+#endif
   return m24(output, gain);
 }
 
@@ -1368,7 +1433,16 @@ static void chorusTick(int32_t *y, int32_t yR, int32_t *outR) {
 uint32_t p8_prof[P8_PR_N];
 #define PROF_T(t) const uint32_t t = ticks()
 #define PROF_ADD(k, a, b) p8_prof[k] += (b) - (a)
+#if P8_PROF >= 2
+#define PROF_T2(t) PROF_T(t)
+#define PROF_ADD2(k, a, b) PROF_ADD(k, a, b)
 #else
+#define PROF_T2(t)
+#define PROF_ADD2(k, a, b)
+#endif
+#else
+#define PROF_T2(t)
+#define PROF_ADD2(k, a, b)
 #define PROF_T(t)
 #define PROF_ADD(k, a, b)
 #endif
@@ -1387,6 +1461,8 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
       control();
     }
     stepDegs();
+    PROF_T2(td);
+    PROF_ADD2(P8_PR_DEG, tv, td);
     for (int j = 0; j < E.nChains; j++) {
       chain_t *C = &E.chains[j];
       C->gQ[0] = C->gQ[1] = C->gStep[0] = C->gStep[1] = C->gStepMax[0] = C->gStepMax[1] = 0;
@@ -1465,6 +1541,7 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
           continue;
         }
       }
+      PROF_T2(tl0);
       int32_t x = 0;
       for (int l = 0; l < NLINE; l++) { /* footage lines: naive part delayed by Z + residuals, own HP */
         C->acc[l][(E.apos + P8_BLEP_Z) & 31] += C->naive[l];
@@ -1479,9 +1556,12 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
         }
       }
       x += m24(P8_CUBIC, m24(m24(x, x), x));
+      PROF_T2(tl1);
+      PROF_ADD2(P8_PR_LINES, tl0, tl1);
       if (E.p.noiseLv > 0 && C->e3 > 0) {
         x += m24(m24(noiseA, m24(C->e3, noiseLv)), gauss24());
       }
+      PROF_T2(th0);
       x = bq_tick(&C->sec[0], P8_HP2, x);
       x = bq1_tick(&C->sec[1], P8_HP1, x);
       x += dipSum(C); /* dips (fitted at cutoff 99) go through the VCF too */
@@ -1491,6 +1571,7 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
         x = m24(x, chainAmp);
       }
       PROF_T(tf0);
+      PROF_ADD2(P8_PR_HP, th0, tf0);
       x = bq_tick(&C->rlp, P8_RLP, vcf(C, x));
 #if P8_PROF
       PROF_T(tf1);

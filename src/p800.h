@@ -121,6 +121,14 @@ enum { P8_PR_VOICE, /* DEGs, MGs, DCO edges */
        P8_PR_CHAIN, /* footage lines, HP, noise, dips */
        P8_PR_VCF,
        P8_PR_CHORUS,
+#if P8_PROF >= 2 /* of which (-DP8_PROF=2): */
+       P8_PR_DEG,   /* control, DEG / MG steps (in V) */
+       P8_PR_LINES, /* footage lines, their HP and EQ, cubic (in N) */
+       P8_PR_HP,    /* HP2, HP1, dips, MG1 amp (in N) */
+#define P8_PR_LABELS "V N F C D L H"
+#else
+#define P8_PR_LABELS "V N F C"
+#endif
        P8_PR_N };
 extern uint32_t p8_prof[P8_PR_N]; /* this block's, added up */
 #endif
