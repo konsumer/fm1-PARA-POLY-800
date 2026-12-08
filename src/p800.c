@@ -1494,10 +1494,15 @@ static struct {
   int32_t e3[P8_CR][8], e3v[P8_CR][8]; /* each chain's DEG3, a sample (run with the voices, core by chain) */
   int32_t xs[8][P8_CR];                /* each chain's output */
   int32_t lineQ[2];
+  int32_t *fxL, *fxR; /* core 1, first in its chains: the effects of the run before (0: none) */
+  int fxN;
+  uint32_t fxT, cT; /* ticks: the effects, core 0's chains */
+  int32_t cf, cc;   /* smoothed ticks a run: the effects, a chain (the split only: the sound does not depend on it) */
 #if P8_PROF
   uint32_t vcfT;
 #endif
 } RN;
+uint32_t p8_fx_ticks; /* the effects' time this block (p8_render_fx) */
 
 static void runVoices(uint32_t k) { /* core k's voices, the whole run */
   const int i0 = k ? RN.v1 : 0, i1 = k ? E.nv : RN.v1, nch = RN.nch;
@@ -1596,6 +1601,11 @@ static void runVoices(uint32_t k) { /* core k's voices, the whole run */
 
 static void runChains(uint32_t k) { /* core k's chains, the whole run */
   const int j0 = k ? RN.c1 : 0, j1 = k ? E.nChains : RN.c1;
+  const uint32_t t0 = ticks();
+  if (k && RN.fxL) {
+    p8fx_process(RN.fxL, RN.fxR, RN.fxN);
+    RN.fxT = ticks() - t0;
+  }
   for (int j = j0; j < j1; j++) {
     chain_t *C = &E.chains[j];
     exc_t *xa = &X[0][j], *xb = &X[1][j];
@@ -1656,6 +1666,9 @@ static void runChains(uint32_t k) { /* core k's chains, the whole run */
       RN.xs[j][n] = x;
     }
   }
+  if (!k) {
+    RN.cT = ticks() - t0;
+  }
 }
 
 #if defined(FOMA_SECOND_CORE) && FOMA_SECOND_CORE
@@ -1681,7 +1694,9 @@ static void both(void (*fn)(uint32_t), int split) { /* split: core 1 has work */
   }
 }
 
-void p8_render(int32_t *L, int32_t *R, int frames) {
+static void render(int32_t *L, int32_t *R, int frames, int fx) {
+  RN.fxL = 0;
+  p8_fx_ticks = 0;
   RN.nch = E.p.dbl ? 2 : 1;
   RN.pv = mgPerVoice();
 #if P8_PROF
@@ -1747,8 +1762,34 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
 #if P8_PROF >= 2
     p8_prof[P8_PR_PRE] += ticks() - tp0;
 #endif
-    /* the chains: core 1 the upper half */
-    both(runChains, RN.c1 < E.nChains);
+    /* the chains: core 1 the upper ones, and the effects of the run before; core 0 enough chains to match */
+    int nrun = 0;
+    uint32_t any = 0;
+    for (int n = 0; n < len; n++) {
+      any |= RN.run[n];
+    }
+    for (int j = 0; j < E.nChains; j++) {
+      nrun += any >> j & 1;
+    }
+    int k1 = nrun / 2;
+    if (RN.fxL && RN.cc > 0) {
+      k1 = (int)(((int64_t)nrun * RN.cc - RN.cf + RN.cc) / (2 * RN.cc)); /* (rounded) */
+      k1 = k1 < 0 ? 0 : k1 > nrun ? nrun
+                                  : k1;
+    }
+    int c0 = nrun - k1;
+    RN.c1 = 0;
+    while (RN.c1 < E.nChains && c0 > 0) {
+      c0 -= any >> RN.c1++ & 1;
+    }
+    both(runChains, RN.c1 < E.nChains || RN.fxL);
+    if (RN.fxL) {
+      p8_fx_ticks += RN.fxT;
+      RN.cf += ((int32_t)RN.fxT - RN.cf) >> 3;
+    }
+    if (nrun - k1 > 0) {
+      RN.cc += ((int32_t)(RN.cT / (uint32_t)(nrun - k1)) - RN.cc) >> 3;
+    }
     PROF_T(th);
     for (int n = 0; n < len; n++) {
       int32_t sL = 0, sR = 0;
@@ -1780,6 +1821,9 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
       L[n0 + n] = sL;
       R[n0 + n] = sR;
     }
+    if (fx) {
+      RN.fxL = L + n0, RN.fxR = R + n0, RN.fxN = len;
+    }
     E.apos = (E.apos + len) & 31;
     n0 += len;
     PROF_T(te);
@@ -1790,7 +1834,16 @@ void p8_render(int32_t *L, int32_t *R, int frames) {
   p8_prof[P8_PR_CHAIN] -= RN.vcfT;
   p8_prof[P8_PR_VCF] = RN.vcfT;
 #endif
+  if (RN.fxL) { /* the last run's effects */
+    const uint32_t t = ticks();
+    p8fx_process(RN.fxL, RN.fxR, RN.fxN);
+    p8_fx_ticks += ticks() - t;
+    RN.fxL = 0;
+  }
 }
+void p8_render(int32_t *L, int32_t *R, int frames) { render(L, R, frames, 0); }
+/* p8_render, then p8fx_process(L, R, frames): the same output, each run's effects alongside the next run's chains */
+void p8_render_fx(int32_t *L, int32_t *R, int frames) { render(L, R, frames, 1); }
 
 uint32_t p8_voices_sounding(void) { return E.sounding; }
 int p8_voice_key(int i) { return E.voices[i & 7].key; }

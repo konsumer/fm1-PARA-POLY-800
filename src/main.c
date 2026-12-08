@@ -373,18 +373,13 @@ void audio(int32_t *out, uint32_t frames) {
 #endif
   for (uint32_t done = 0; done < frames;) {
     uint32_t n = frames - done > 256 ? 256 : frames - done;
-    p8_render(bufL, bufR, (int)n);
+    p8_render_fx(bufL, bufR, (int)n); /* the sound, and the effects alongside on the other core */
 #if P8_PROF
-    const uint32_t fx0 = ticks();
-    p8fx_process(bufL, bufR, (int)n);
-    const uint32_t fx1 = ticks();
     for (int k = 0; k < P8_PR_N; k++) {
       profSum[k] += p8_prof[k];
     }
-    profSum[PR_FX] += fx1 - fx0;
+    profSum[PR_FX] += p8_fx_ticks;
     profFrames += n;
-#else
-    p8fx_process(bufL, bufR, (int)n);
 #endif
     for (uint32_t i = 0; i < n; i++) {
       gainCur += (int32_t)(((int64_t)(gainTarget - gainCur) * 4858552) >> 30); /* 5 ms */

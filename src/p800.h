@@ -114,6 +114,8 @@ void p8_all_sound_off(void);
 void p8_reset(void);
 int p8_fold_key(int n);
 void p8_render(int32_t *L, int32_t *R, int n); /* n <= 256, Q24 (1 << 24 = full scale) */
+void p8_render_fx(int32_t *L, int32_t *R, int n); /* and p8fx_process(L, R, n), overlapped: the same */
+extern uint32_t p8_fx_ticks;                       /* p8_render_fx: the effects' ticks() (either core) */
 uint32_t p8_voices_sounding(void);             /* bit i: voice i's gate is open (any thread: for the screen) */
 int p8_voice_key(int i);
 #if P8_PROF /* firmware.json "cflags" -DP8_PROF=1: where audio()'s time goes, in ticks() */
