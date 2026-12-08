@@ -55,6 +55,12 @@ with S&H or strong drift differ by their random sequence). What differs, for the
 - one VCF for all the voices, as on the Poly-800: the EX's POLY filter (a VCF a voice) is left out, and its sounds
   play through the one filter. Eight NJM2069 models at once are more than the FM-1 can run (128 % to 207 % on the
   factory sounds that use it). `-DP8_POLY_VCF=1` brings it back, with DOUBLE at 4 voices as on the Poly-800
+- a silent filter (its voices quiet and its output under 1/4 of a 16-bit step for 0.25 s) rests until a voice sounds
+  again (`-DP8_PARA_REST=0`: it runs always)
+
+On the FM-1 every factory sound plays an 8-note chord under 100 % (the worst 92 %, the mean 62 %, idle 13 %). Sounding
+voices skip their footages between edges and settled voices sleep (the same output, bit for bit); the engine is built
+at `-O2` (firmware.json).
 
 ## Develop
 
