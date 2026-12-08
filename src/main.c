@@ -558,6 +558,8 @@ static void bench_patch(int s, p8_patch_t *pt, char *name, int *notes) {
     v[P8_P_V_VCF] = 0, v[P8_P_DL_ON] = v[P8_P_RV_ON] = 0;
   }
 }
+/* A16 A43 A58 A34 A82 B41 A37 A86 (bank x 64 + (row - 1) x 8 + column - 1) */
+static const uint8_t B_HEAVY[] = {5, 26, 39, 19, 57, 88, 22, 61};
 static void bench_step(void) {
   static const int CHORD[8] = {48, 52, 55, 59, 60, 64, 67, 71};
   static int s = -1, phase, notes;
@@ -568,7 +570,9 @@ static void bench_step(void) {
   if (s < 0) { /* a pass begins */
     bench_puts("BEGIN PARA-POLY-800 " P8_PR_LABELS " X\n");
     bench_micro();
-    s = P8_BENCH == 2 ? 128 : 0, phase = 4, at = now; /* 2: the set-ups only */
+    s = P8_BENCH == 2 ? 128 : P8_BENCH == 3 ? B_HEAVY[0]
+                                            : 0,
+    phase = 4, at = now; /* 2: the set-ups only */
   }
   if (phase == 4) { /* the header out before any sound */
     if (bench_r == bench_w && now - at >= 100u) {
@@ -605,7 +609,15 @@ static void bench_step(void) {
     at = now, phase = 3;
   } else if (phase == 3 && bench_r == bench_w && now - at >= 100u) {
     /* sent while quiet: an overloaded audio() leaves no time for USB */
+#if P8_BENCH == 3 /* 3: the heaviest factory sounds, then the set-ups */
+    static int hv;
+    s = s >= 128 ? s + 1 : ++hv < (int)(sizeof B_HEAVY / sizeof *B_HEAVY) ? B_HEAVY[hv]
+                                                                          : 128;
+    if (s == B_N) {
+      hv = 0;
+#else
     if (++s == B_N) {
+#endif
       bench_puts("END\n");
       s = -1;
     }

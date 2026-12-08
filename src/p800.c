@@ -314,6 +314,7 @@ typedef struct {
   int32_t pan, gl, gr; /* Q16, Q24, Q24 */
   int32_t cutTgt;      /* Q16, control rate */
   uint32_t idle;       /* samples silent (POLY: a silent chain is skipped) */
+  uint8_t loud;        /* an output past P8_REST_Q in the last run */
 } chain_t;
 
 /* A chain's excitation from one core's voices (p8_render runs the voices on two cores, each into its own): the
@@ -1218,6 +1219,26 @@ static int degVoice(int i, uint32_t fires, int nch) { /* a voice's CPU key event
   v->gate = live || v->onT >= 0;
   return v->gate;
 }
+/* a voice with no key event due, no envelope stage counting and its CV settled at rest: degVoice() would change
+ * nothing and it is silent, so a run of it is its DCOs' phases alone */
+/* PARA: the chain rests too once its voices have been silent and its output under 1/4 of a 16-bit step for 0.25 s
+ * (a ringing or self-oscillating filter keeps it running). -DP8_PARA_REST=0: it runs always */
+#ifndef P8_PARA_REST
+#define P8_PARA_REST 1
+#endif
+#define P8_REST_Q 128 /* Q24: 1/4 of a 16-bit step */
+static int voiceAsleep(const voice_t *v, int nch) {
+  if (v->onT >= 0 || v->offT >= 0 || v->held || v->gate || v->gTone || v->gPed) {
+    return 0;
+  }
+  for (int c = 0; c < nch; c++) {
+    const degch_t *g = &v->eg[c];
+    if (g->type || g->U != 255 || g->U != g->sU || g->lp > 3277) {
+      return 0;
+    }
+  }
+  return 1;
+}
 static void degChain(chain_t *C, int f9) { /* a chain's DEG3 */
   int firedE3On = 0;
   if (C->e3onT >= 0 && --C->e3onT < 0) {
@@ -1519,13 +1540,23 @@ uint32_t p8_fx_ticks; /* the effects' time this block (p8_render_fx) */
 
 static void runVoices(uint32_t k) { /* core k's voices, the whole run */
   const int i0 = k ? RN.v1 : 0, i1 = k ? E.nv : RN.v1, nch = RN.nch;
-  uint32_t snd = 0;
+  uint32_t snd = 0, awake = 0;
   if (RN.ctl) { /* control()'s parts for this core's voices and chains */
     for (int i = i0; i < i1; i++) {
       controlVoice(i);
     }
     for (int j = k ? RN.c1 : 0; j < (k ? E.nChains : RN.c1); j++) {
       E.chains[j].cutTgt = cutTarget(j);
+    }
+  }
+  for (int i = i0; i < i1; i++) {
+    voice_t *v = &E.voices[i];
+    if (voiceAsleep(v, nch)) {
+      for (int c = 0; c < nch && v->key >= 0; c++) {
+        v->ph[c] += v->inc[c] * (uint32_t)RN.len;
+      }
+    } else {
+      awake |= 1u << i;
     }
   }
   for (int n = 0; n < RN.len; n++) {
@@ -1540,6 +1571,9 @@ static void runVoices(uint32_t k) { /* core k's voices, the whole run */
     const uint32_t td0 = k ? 0 : ticks();
 #endif
     for (int i = i0; i < i1; i++) {
+      if (!(awake >> i & 1)) {
+        continue;
+      }
       if (degVoice(i, RN.fires[n], nch)) {
         snd |= 1u << i;
       } else {
@@ -1553,7 +1587,7 @@ static void runVoices(uint32_t k) { /* core k's voices, the whole run */
 #endif
     for (int i = i0; i < i1; i++) {
       voice_t *v = &E.voices[i];
-      if (v->key < 0) {
+      if (v->key < 0 || !(awake >> i & 1)) {
         continue;
       }
       const int ci = chainOf(i);
@@ -1679,6 +1713,9 @@ static void runChains(uint32_t k) { /* core k's chains, the whole run */
       }
 #endif
       x = bq_tick(&C->rlp, P8_RLP, vcf(C, x));
+      if ((uint32_t)(x + P8_REST_Q) > 2u * P8_REST_Q) {
+        C->loud = 1;
+      }
 #if P8_PROF
       if (!k) {
         RN.vcfT += ticks() - tf0;
@@ -1726,7 +1763,11 @@ static void render(int32_t *L, int32_t *R, int frames, int fx) {
   }
   RN.vcfT = 0;
 #endif
-  const int rests = E.vc.type && E.nChains > 1;
+  const int rests = E.vc.type && E.nChains > 1, paraRest = P8_PARA_REST && !E.vc.type;
+  for (int j = 0; paraRest && j < E.nChains; j++) {
+    chain_t *C = &E.chains[j];
+    C->idle = C->loud ? 0 : C->idle, C->loud = 0;
+  }
   for (int n0 = 0; n0 < frames;) {
     PROF_T(tv);
     RN.ctl = (E.nInt & (P8_CR - 1)) == 0;
@@ -1762,10 +1803,10 @@ static void render(int32_t *L, int32_t *R, int frames, int fx) {
         chain_t *C = &E.chains[j];
         C->e3 = RN.e3[n][j], C->e3v = RN.e3v[n][j]; /* (as of this sample: a rest reads them) */
         RN.nz[n][j] = 0;
-        if (aud >> j & 1) {
+        if (aud >> j & 1 || (paraRest && E.p.noiseLv > 0 && C->e3 > 0)) { /* (PARA: noise into it, under DEG3) */
           C->idle = 0;
         }
-        if (rests) { /* POLY: a chain silent for 0.25 s rests (its tails are long gone) */
+        if (rests || paraRest) { /* a chain silent for 0.25 s rests (its tails are long gone; PARA: and under P8_REST_Q) */
           if (C->idle > 11025) {
             continue;
           }

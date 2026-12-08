@@ -8,6 +8,7 @@ goes back on.
   tools/bench.py NAME='{"src/x.c": ["-O2"]}' ...   your own variants (firmware.json "cflags", added to the bench's)
   tools/bench.py NAME='{"cflags": {...}, "options": {"usb_audio": false}}'   a variant with other options too
   tools/bench.py --quick ...          only the set-ups, not every factory sound (-DP8_BENCH=2: a minute, not four)
+  tools/bench.py --heavy ...          the heaviest factory sounds, then the set-ups (-DP8_BENCH=3)
   tools/bench.py --listen             only read the bench firmware that is already running
   tools/bench.py --keep               leave the bench firmware on (no reinstall of the normal one)
 
@@ -157,10 +158,10 @@ def report(heads, results):
 
 def main():
   args = sys.argv[1:]
-  keep, quick = "--keep" in args, "--quick" in args
-  args = [a for a in args if a not in ("--keep", "--quick")]
-  if quick:
-    BENCH["src/*.c"] = ["-DP8_PROF=1", "-DP8_BENCH=2"]
+  keep, quick, heavy = "--keep" in args, "--quick" in args, "--heavy" in args
+  args = [a for a in args if a not in ("--keep", "--quick", "--heavy")]
+  if quick or heavy:
+    BENCH["src/*.c"] = ["-DP8_PROF=1", "-DP8_BENCH=" + ("3" if heavy else "2")]
   out = ROOT / "build/bench"
   out.mkdir(parents=True, exist_ok=True)
   if args == ["--listen"]:
