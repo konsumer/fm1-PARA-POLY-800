@@ -511,6 +511,9 @@ static void pan_gains(chain_t *C) { /* sqrt(2) cos / sin of (pan + 1) pi / 4 */
   C->gl = (P8_COS[i] * 46341) >> 6;
   C->gr = (P8_COS[256 - i] * 46341) >> 6;
 }
+/* the Poly-800's voices: 8, or 4 in DOUBLE (both DCOs a voice). The EX's true poly kept 8 in DOUBLE (16 DCOs and
+ * 8 VCFs, past what the FM-1 can run); here POLY follows the instrument too */
+static int voiceCount(void) { return E.p.dbl ? 4 : 8; }
 static void layout(void) {
   E.nChains = E.vc.type ? E.nv : (E.vc.mode == 2 && E.vc.uwid > 0 ? 2 : 1);
   const int n = uniN(), w16 = clampi(E.vc.uwid, 0, 10) * ONE16 / 10;
@@ -672,7 +675,7 @@ void p8_set_prog(const p8_prog_t *np, int snap, int programChange) {
     E.ver++;
   }
   if (voiceCountChanged || programChange) {
-    E.nv = E.vc.type ? 8 : (E.p.dbl ? 4 : 8);
+    E.nv = voiceCount();
     layout();
     silenceExtraVoices();
     if (voiceCountChanged) {
@@ -721,7 +724,7 @@ void p8_set_vcfg(const p8_vcfg_t *c) {
   }
   E.vc = *c;
   if (relayout) {
-    E.nv = E.vc.type ? 8 : (E.p.dbl ? 4 : 8);
+    E.nv = voiceCount();
     layout();
     silenceExtraVoices();
   }

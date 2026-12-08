@@ -50,6 +50,9 @@ with S&H or strong drift differ by their random sequence). What differs, for the
 - pitch, MGs and levels every 16 samples; the sub-microsecond edge timing (16' lead, duty) is left out
 - delay and reverb at half rate on 16-bit lines, the delay up to 1 s (the original 2 s; no factory sound uses more
   than 0.72 s)
+- the VCF's second solve a sample uses the last sample's stage gains (`-DP8_VCF_ONEPASS=0`: two solves): within
+  0.27 dB of two solves in 99.9 % of frames and third-octave bands, where the engine matches the Poly-800 within 0.6 dB
+- DOUBLE gives 4 voices with the POLY filter too, as the Poly-800 does (the original EX keeps 8 there)
 
 ## Develop
 

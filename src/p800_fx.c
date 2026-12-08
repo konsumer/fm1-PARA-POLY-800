@@ -53,6 +53,9 @@ static inline int32_t line_read(const line_t *l, int i) { /* i: index (may be < 
   }
   return dist + 1 <= l->filled ? (int32_t)l->b[i] << 10 : 0;
 }
+static inline int32_t line_at(const line_t *l, int i) {                /* i in [0, n) */
+  return l->filled == l->n ? (int32_t)l->b[i] << 10 : line_read(l, i); /* (full: every distance holds a sample) */
+}
 static inline int32_t line_tap(const line_t *l, int32_t d) { /* d samples back, Q8 (>= 2) */
   d = clampi(d, 2 << 8, (l->n - 3) << 8);
   int32_t p = (l->w << 8) - d;
@@ -60,7 +63,7 @@ static inline int32_t line_tap(const line_t *l, int32_t d) { /* d samples back, 
     p += l->n << 8;
   }
   const int i = p >> 8, f = p & 255;
-  const int32_t y1 = line_read(l, i), y2 = line_read(l, i + 1 == l->n ? 0 : i + 1);
+  const int32_t y1 = line_at(l, i), y2 = line_at(l, i + 1 == l->n ? 0 : i + 1);
   return y1 + (int32_t)(((int64_t)(y2 - y1) * f) >> 8);
 }
 
@@ -80,7 +83,10 @@ static struct {
   line_t pre, id[4], ap1[2], dl1[2], ap2[2], dl2[2], sh;
   int32_t bw, dmp[2], hp[2], hpIn;
   uint32_t mph, gph;
+  int32_t f, dd[26]; /* the delays D() for this f (f -1: none yet) */
 } T;
+/* the tank's delays: ID 0-3, AP1 4-5, DL1 6-7, AP2 8-9, DL2 10-11, the output taps 12-25 */
+static const int16_t TAPS[26] = {142, 107, 379, 277, 672, 908, 4453, 4217, 1800, 2656, 3720, 3163, 266, 2974, 1913, 1996, 1990, 187, 1066, 353, 3627, 1228, 2673, 2111, 335, 121};
 
 static void tank_reset(void) {
   line_clear(&T.pre), line_clear(&T.sh);
@@ -92,6 +98,7 @@ static void tank_reset(void) {
     T.dmp[i] = T.hp[i] = 0;
   }
   T.bw = T.hpIn = 0;
+  T.f = -1;
   T.mph = T.gph = 0;
 }
 static int32_t apf(line_t *l, int32_t d, int32_t x, int32_t g) {
@@ -102,6 +109,13 @@ static int32_t apf(line_t *l, int32_t d, int32_t x, int32_t g) {
 /* in: mono Q24; preN samples Q8; f = rate / 29761 x scale, Q16; decay, damp Q24; modD Q8 samples; modInc phase step */
 static void tank_process(int32_t in, int32_t preN, int32_t f, int32_t decay, int32_t damp, int32_t modD, uint32_t modInc, int32_t shim, int32_t *outL, int32_t *outR) {
 #define D(base) ((int32_t)(((int64_t)(base)*f) >> 8))
+  if (f != T.f) {
+    T.f = f;
+    for (int i = 0; i < 26; i++) {
+      T.dd[i] = D(TAPS[i]);
+    }
+  }
+  const int32_t *dd = T.dd;
   line_push(&T.pre, in);
   const int32_t x0 = preN <= 256 ? in : line_tap(&T.pre, preN > 768 ? preN : 768);
   int32_t x = preN < 768 ? in + m24(x0 - in, clampi((preN - 256) << 15, 0, ONE24)) : x0;
@@ -110,13 +124,13 @@ static void tank_process(int32_t in, int32_t preN, int32_t f, int32_t decay, int
   T.bw += m30(x - T.bw, P8_RV_INLP); /* input band-limit */
   x = T.bw;
   for (int i = 0; i < 4; i++) {
-    x = apf(&T.id[i], D(ID[i]), x, IG[i]);
+    x = apf(&T.id[i], dd[i], x, IG[i]);
   }
   T.mph += modInc;
   const int32_t m0 = m24(modD, sin24(T.mph)), m1 = m24(modD, sin24(T.mph + 0x40000000u));
   int32_t d2 = decay + 2516582; /* + 0.15, within 0.25 .. 0.5 */
   d2 = clampi(d2, ONE24 / 4, ONE24 / 2);
-  const int32_t fbL = line_tap(&T.dl2[1], D(3163)), fbR = line_tap(&T.dl2[0], D(3720));
+  const int32_t fbL = line_tap(&T.dl2[1], dd[11]), fbR = line_tap(&T.dl2[0], dd[10]);
   int32_t sv = 0;
   line_push(&T.sh, (fbL >> 1) + (fbR >> 1));
   T.gph += 0xFFFFFFFFu / (P8_FS2 / 10);
@@ -129,20 +143,20 @@ static void tank_process(int32_t in, int32_t preN, int32_t f, int32_t decay, int
   }
   const int32_t in2[2] = {x + m24(decay, fbL + sv), x + m24(decay, fbR + sv)};
   for (int t = 0; t < 2; t++) {
-    int32_t v = apf(&T.ap1[t], D(AP1[t]) + (t ? m1 : m0) + 512, in2[t], -11744051); /* -0.7 */
+    int32_t v = apf(&T.ap1[t], dd[4 + t] + (t ? m1 : m0) + 512, in2[t], -11744051); /* -0.7 */
     line_push(&T.dl1[t], v);
-    v = line_tap(&T.dl1[t], D(DL1[t]));
+    v = line_tap(&T.dl1[t], dd[6 + t]);
     T.dmp[t] += m24(ONE24 - damp, v - T.dmp[t]); /* damping (high frequencies decay faster) */
     v = T.dmp[t];
     T.hp[t] += m30(v - T.hp[t], P8_RV_TANKHP); /* bass decays faster (no mud) */
     v -= T.hp[t];
-    v = apf(&T.ap2[t], D(AP2[t]), m24(decay, v), d2);
+    v = apf(&T.ap2[t], dd[8 + t], m24(decay, v), d2);
     line_push(&T.dl2[t], v);
   }
-  const int32_t l = line_tap(&T.dl1[1], D(266)) + line_tap(&T.dl1[1], D(2974)) - line_tap(&T.ap2[1], D(1913)) + line_tap(&T.dl2[1], D(1996)) -
-                    line_tap(&T.dl1[0], D(1990)) - line_tap(&T.ap2[0], D(187)) - line_tap(&T.dl2[0], D(1066));
-  const int32_t r = line_tap(&T.dl1[0], D(353)) + line_tap(&T.dl1[0], D(3627)) - line_tap(&T.ap2[0], D(1228)) + line_tap(&T.dl2[0], D(2673)) -
-                    line_tap(&T.dl1[1], D(2111)) - line_tap(&T.ap2[1], D(335)) - line_tap(&T.dl2[1], D(121));
+  const int32_t l = line_tap(&T.dl1[1], dd[12]) + line_tap(&T.dl1[1], dd[13]) - line_tap(&T.ap2[1], dd[14]) + line_tap(&T.dl2[1], dd[15]) -
+                    line_tap(&T.dl1[0], dd[16]) - line_tap(&T.ap2[0], dd[17]) - line_tap(&T.dl2[0], dd[18]);
+  const int32_t r = line_tap(&T.dl1[0], dd[19]) + line_tap(&T.dl1[0], dd[20]) - line_tap(&T.ap2[0], dd[21]) + line_tap(&T.dl2[0], dd[22]) -
+                    line_tap(&T.dl1[1], dd[23]) - line_tap(&T.ap2[1], dd[24]) - line_tap(&T.dl2[1], dd[25]);
   *outL = m24(l, 10066330); /* x 0.6 */
   *outR = m24(r, 10066330);
 #undef D
@@ -166,6 +180,7 @@ enum { DelayOn,
 
 static struct {
   int p[FX_N];
+  int32_t norm[FX_N];   /* norm_of(p) */
   int32_t smooth[FX_N]; /* Q24 */
   line_t dlL, dlR;
   int32_t toneL, toneR, toneOutL, hpL, hpR; /* one-pole states Q24 */
@@ -178,9 +193,11 @@ static struct {
   int32_t dlPrev[2], dlNow[2]; /* the delay's wet, last two half-rate outputs */
   int32_t rvPrev[2], rvNow[2]; /* the reverb's wet */
   int32_t rvIn, rvDry, rvWet;  /* reverb input (sum of the pair), dry and wet gains Q24 */
+  int32_t rvMix;               /* the mix rvDry / rvWet are for (-1: none) */
 } F;
 
-static int32_t normalized(int i) { return (int32_t)((int64_t)F.p[i] * ONE24 / 99); } /* 0..99 -> Q24 */
+static int32_t norm_of(int v) { return (int32_t)((int64_t)v * ONE24 / 99); } /* 0..99 -> Q24 */
+static int32_t normalized(int i) { return F.norm[i]; }
 static void update_tone(void) { F.toneTarget = P8_DLTONE[clampi(F.activeDelay, 0, 2)][clampi(F.p[DelayTone], 0, 99)]; }
 static int32_t ramp(int i, int32_t target) {
   F.smooth[i] += m30(target - F.smooth[i], P8_FX_A);
@@ -210,6 +227,7 @@ void p8fx_set(int index, int value) {
     return;
   }
   F.p[index] = value;
+  F.norm[index] = norm_of(value);
   if (index == DelayTime) {
     F.delayTarget = P8_DLT[value];
   }
@@ -230,6 +248,7 @@ void p8fx_reset(void) {
   F.delayCurrent = F.delayTarget = P8_DLT[F.p[DelayTime]];
   update_tone();
   for (int i = 0; i < FX_N; ++i) {
+    F.norm[i] = norm_of(F.p[i]);
     F.smooth[i] = normalized(i);
   }
   F.toneA = F.toneTarget;
@@ -237,6 +256,7 @@ void p8fx_reset(void) {
     F.dlPrev[c] = F.dlNow[c] = F.rvPrev[c] = F.rvNow[c] = 0;
   }
   F.half = 0, F.inL = F.inR = F.rvIn = 0;
+  F.rvMix = -1;
 }
 
 void p8fx_init(void) {
@@ -339,8 +359,11 @@ static void process_reverb(int32_t mono, int32_t *wl, int32_t *wr) {
   int32_t l, r;
   tank_process(mono, pre, f, decay, damping, modD, modInc, shim, &l, &r);
   /* wet sin(pi/2 mix), dry cos(pi/2 0.6 mix) */
-  F.rvWet = sin24((uint32_t)mix << 6);
-  F.rvDry = sin24(0x40000000u + ((uint32_t)m24(mix, 10066330) << 6));
+  if (mix != F.rvMix) {
+    F.rvMix = mix;
+    F.rvWet = sin24((uint32_t)mix << 6);
+    F.rvDry = sin24(0x40000000u + ((uint32_t)m24(mix, 10066330) << 6));
+  }
   *wl = l, *wr = r;
 }
 
@@ -394,7 +417,7 @@ void p8fx_process(int32_t *L, int32_t *R, int n) {
           tank_reset();
         }
         F.rvNow[0] = F.rvNow[1] = 0;
-        F.rvWet = 0, F.rvDry = ONE24;
+        F.rvWet = 0, F.rvDry = ONE24, F.rvMix = -1;
       }
       F.rvIn = 0;
     }
