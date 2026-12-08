@@ -20,6 +20,14 @@
 #include "p800.h"
 #include "p800_tables.h"
 
+/* The VCF's second solve with the stages' current-limited gains from the last sample instead of a fresh linear
+ * pre-solve: 8 % less load. Against the two-solve engine, per 46 ms frame and third-octave band: median 0.001 dB,
+ * 99.9 % within 0.27 dB, while the engine matches the Poly-800 within 0.6 dB (median, upstream's measurements).
+ * -DP8_VCF_ONEPASS=0: the two solves (issue #5) */
+#ifndef P8_VCF_ONEPASS
+#define P8_VCF_ONEPASS 1
+#endif
+
 #define ONE24 (1 << 24)
 #define ONE30 (1 << 30)
 #define ONE16 (1 << 16)
@@ -1006,6 +1014,32 @@ static void updatePitch(void) { /* every 256 samples: spread (static), drift, un
   }
 }
 
+/* control(), a voice's part: its DCO clocks (run with the voices, on their core) */
+static void controlVoice(int i) {
+  const int pv = mgPerVoice(), nch = E.p.dbl ? 2 : 1;
+  voice_t *v = &E.voices[i];
+  if (v->key < 0) {
+    return;
+  }
+  if (v->ckey != v->key || v->cver != E.ver) {
+    cache(v);
+  }
+  for (int c = 0; c < nch; c++) {
+    int32_t ct = E.clkC + v->pmc[c] + v->gl + (pv ? E.vClkC[i] + E.vPmC[i][c] : E.mg1C[c]) + (c == 1 ? P8_DETC[clampi(E.p.detune, 0, 3)] : 0);
+    uint32_t inc = pitch_scale(base_inc(v->key, c), ct);
+    int k = 0;
+    while ((inc >> k) >= 65536u) {
+      k++;
+    }
+    v->inc[c] = inc;
+    v->ksh[c] = k;
+    k = 0;
+    while (k < 3 && (inc << (k + 1)) < 0x80000000u && inc < 0x40000000u >> k) {
+      k++;
+    }
+    v->smax[c] = k;
+  }
+}
 static void control(void) {
   if ((E.ctl & 15) == 0) {
     updatePitch();
@@ -1075,34 +1109,6 @@ static void control(void) {
       mx = P8_LV[4];
     }
     E.lvScale = (int32_t)(((uint32_t)P8_LV[16] << 7) / (uint32_t)(mx >> 9));
-  }
-  const int pv = mgPerVoice();
-  for (int i = 0; i < E.nv; i++) {
-    voice_t *v = &E.voices[i];
-    if (v->key < 0) {
-      continue;
-    }
-    if (v->ckey != v->key || v->cver != E.ver) {
-      cache(v);
-    }
-    for (int c = 0; c < nch; c++) {
-      int32_t ct = E.clkC + v->pmc[c] + v->gl + (pv ? E.vClkC[i] + E.vPmC[i][c] : E.mg1C[c]) + (c == 1 ? P8_DETC[clampi(E.p.detune, 0, 3)] : 0);
-      uint32_t inc = pitch_scale(base_inc(v->key, c), ct);
-      int k = 0;
-      while ((inc >> k) >= 65536u) {
-        k++;
-      }
-      v->inc[c] = inc;
-      v->ksh[c] = k;
-      k = 0;
-      while (k < 3 && (inc << (k + 1)) < 0x80000000u && inc < 0x40000000u >> k) {
-        k++;
-      }
-      v->smax[c] = k;
-    }
-  }
-  for (int j = 0; j < E.nChains; j++) {
-    E.chains[j].cutTgt = cutTarget(j);
   }
   {                                /* chorus compander: wet falls by CH_EXP dB per dB below CH_TH of the input envelope */
     int32_t env = E.chEnv, l2 = 0; /* log2(env) Q8, env Q24 */
@@ -1486,6 +1492,7 @@ uint32_t p8_prof[P8_PR_N];
  * each), then on core 0 the mix and the chorus. The same arithmetic as one pass a sample: the same output */
 static struct {
   int len, apos, nch, pv, v1, c1; /* this run: samples, E.apos at its start, DCO channels, MG per voice, splits */
+  int ctl;                        /* control() ran at its start: the voices' and chains' parts are to do */
   uint32_t fires[P8_CR];
   uint32_t snd[2];                     /* each core's voices' gates */
   uint8_t aud[2][P8_CR];               /* the chains a core's voices sounded in, a sample */
@@ -1507,6 +1514,14 @@ uint32_t p8_fx_ticks; /* the effects' time this block (p8_render_fx) */
 static void runVoices(uint32_t k) { /* core k's voices, the whole run */
   const int i0 = k ? RN.v1 : 0, i1 = k ? E.nv : RN.v1, nch = RN.nch;
   uint32_t snd = 0;
+  if (RN.ctl) { /* control()'s parts for this core's voices and chains */
+    for (int i = i0; i < i1; i++) {
+      controlVoice(i);
+    }
+    for (int j = k ? RN.c1 : 0; j < (k ? E.nChains : RN.c1); j++) {
+      E.chains[j].cutTgt = cutTarget(j);
+    }
+  }
   for (int n = 0; n < RN.len; n++) {
     const int pos = (RN.apos + n) & 31;
     uint32_t aud = 0;
@@ -1708,7 +1723,8 @@ static void render(int32_t *L, int32_t *R, int frames, int fx) {
   const int rests = E.vc.type && E.nChains > 1;
   for (int n0 = 0; n0 < frames;) {
     PROF_T(tv);
-    if ((E.nInt & (P8_CR - 1)) == 0) {
+    RN.ctl = (E.nInt & (P8_CR - 1)) == 0;
+    if (RN.ctl) {
       control();
     }
     PROF_T(tk);
