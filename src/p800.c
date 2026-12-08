@@ -713,7 +713,10 @@ void p8_set_prog(const p8_prog_t *np, int snap, int programChange) {
   }
 }
 
-void p8_set_vcfg(const p8_vcfg_t *c) {
+void p8_set_vcfg(const p8_vcfg_t *cfg) {
+  p8_vcfg_t vcfg = *cfg;
+  vcfg.type = P8_POLY_VCF ? vcfg.type : 0; /* (the Poly-800's filter) */
+  const p8_vcfg_t *c = &vcfg;
   const int re = c->mode != E.vc.mode || c->type != E.vc.type || c->unin != E.vc.unin;
   const int split = !re && !c->type && c->mode == 2 && E.vc.uwid <= 0 && c->uwid > 0;
   const int relayout = re || c->udet != E.vc.udet || c->uwid != E.vc.uwid;

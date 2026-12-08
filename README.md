@@ -6,7 +6,7 @@ Try it in the browser, and install it on the FM-1 from Chrome or Edge: <https://
 
 [PARA/POLY-800](https://github.com/mtzvfilm/PARA-POLY-800) by mtzvfilm, an 8-voice synth modelled on measurements of a
 Korg Poly-800, on the FM-1: its engine (DCOs with the MSM5232's dividers and footages, the CPU envelopes DEG1-3, the
-NJM2069 VCF, MG, noise, chorus) and the EX extensions (mono / unison, true poly filters, portamento, spread and drift,
+NJM2069 VCF, MG, noise, chorus) and the EX extensions (mono / unison, portamento, spread and drift,
 a second MG, delay, reverb), with its two factory banks.
 
 ## Playing it
@@ -34,8 +34,8 @@ which). A section button jumps to its page; pressed again, to that section's nex
 - **MIDI in** (USB, TRS), as the original: notes on any channel, pitch bend (the Poly-800's measured curve), CC1
   (joystick: MG→DCO), CC64 sustain, CC120 all sound off, CC123 all notes off. A MIDI clock drives synced MGs; without
   one they follow the tempo on the UNISON page. The keys go out over USB MIDI.
-- The VOICE page shows the CPU load of the sound over the last half second, mean / worst block (POLY filter, 8
-  voices, delay and reverb is the heaviest case). Over 100 % the sound breaks up. The sound runs on both of the
+- The VOICE page shows the CPU load of the sound over the last half second, mean / worst block (8 voices with
+  unison, chorus, delay and reverb is the heaviest case). Over 100 % the sound breaks up. The sound runs on both of the
   chip's cores (foma's `second_core`): the voices, then the chains, half on each; an FM-1 whose second core misreads
   falls back to one.
 
@@ -52,7 +52,9 @@ with S&H or strong drift differ by their random sequence). What differs, for the
   than 0.72 s)
 - the VCF's second solve a sample uses the last sample's stage gains (`-DP8_VCF_ONEPASS=0`: two solves): within
   0.27 dB of two solves in 99.9 % of frames and third-octave bands, where the engine matches the Poly-800 within 0.6 dB
-- DOUBLE gives 4 voices with the POLY filter too, as the Poly-800 does (the original EX keeps 8 there)
+- one VCF for all the voices, as on the Poly-800: the EX's POLY filter (a VCF a voice) is left out, and its sounds
+  play through the one filter. Eight NJM2069 models at once are more than the FM-1 can run (128 % to 207 % on the
+  factory sounds that use it). `-DP8_POLY_VCF=1` brings it back, with DOUBLE at 4 voices as on the Poly-800
 
 ## Develop
 

@@ -73,6 +73,11 @@ enum {
   P8_NV
 };
 #define P8_FX_FIRST P8_P_DL_ON
+/* The EX's POLY filter (a VCF a voice) is not on the Poly-800, and 8 of them are past what the FM-1 can run (128 % to
+ * 207 % on the factory sounds): its sounds play through the Poly-800's one filter. -DP8_POLY_VCF=1: the POLY filter */
+#ifndef P8_POLY_VCF
+#define P8_POLY_VCF 0
+#endif
 #define P8_FX_N 13
 
 typedef struct {

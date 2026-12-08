@@ -159,7 +159,11 @@ static const page_t PAGES[] = {
     {SEC_LFO, "MG", {P8_P_MG_FREQ, P8_P_MG_DELAY, P8_P_MG_DCO, P8_P_MG_VCF, P8_P_V_MGSYNC, V_NONE}},
     {SEC_LFO, "MG1", {P8_P_V_MG1FREQ, P8_P_V_MG1DELAY, P8_P_V_MG1WAVE, P8_P_V_MG1SYNC, V_NONE, V_NONE}},
     {SEC_LFO, "MG1 DEP", {P8_P_V_MG1DCO1, P8_P_V_MG1DCO2, P8_P_V_MG1VCF, P8_P_V_MG1AMP, V_NONE, V_NONE}},
+#if P8_POLY_VCF
     {SEC_VOICE, "VOICE", {P8_P_V_MODE, P8_P_V_VCF, P8_P_V_PORTA, P8_P_V_SPREAD, P8_P_V_DRIFT, V_GAIN}},
+#else
+    {SEC_VOICE, "VOICE", {P8_P_V_MODE, V_NONE, P8_P_V_PORTA, P8_P_V_SPREAD, P8_P_V_DRIFT, V_GAIN}},
+#endif
     {SEC_VOICE, "UNISON", {P8_P_V_UNIN, P8_P_V_UDET, P8_P_V_UWID, V_NONE, V_TUNE, V_TEMPO}},
     {SEC_FX, "DELAY", {V_DELAY, P8_P_DL_TIME, P8_P_DL_FB, P8_P_DL_TONE, P8_P_DL_MIX, P8_P_CHORUS}},
     {SEC_FX, "REVERB", {V_REVERB, P8_P_RV_SIZE, P8_P_RV_PRE, P8_P_RV_DAMP, P8_P_RV_MIX, P8_P_RV_SHIM}},
@@ -519,8 +523,13 @@ static void load_patch(const p8_patch_t *pt, int prog) {
 #include "bench.h"
 enum { B_FORCED = 6,
        B_N = 128 + B_FORCED };
+#if P8_POLY_VCF
 static const char *const B_FORCED_NAME[B_FORCED] = {"idle", "A11-para", "A11-poly", "A11-poly-fx", "A11-poly-fx-ch",
                                                     "A11-uni8-poly-fx-ch"};
+#else /* (the POLY filter asked for is the PARA one: A11 WHOLE, 8 voices, in its place) */
+static const char *const B_FORCED_NAME[B_FORCED] = {"idle", "A11-para", "A11-whole", "A11-whole-fx", "A11-whole-fx-ch",
+                                                    "A11-uni8-fx-ch"};
+#endif
 static void bench_patch(int s, p8_patch_t *pt, char *name, int *notes) {
   if (s < 128) {
     *pt = *program_patch(s);
@@ -541,6 +550,7 @@ static void bench_patch(int s, p8_patch_t *pt, char *name, int *notes) {
   v[P8_P_V_MODE] = f == 5 ? 2 : 0; /* poly, or unison of 8 */
   v[P8_P_V_UNIN] = 8;
   v[P8_P_V_VCF] = f >= 2;
+  v[P8_P_DOUBLE] = !P8_POLY_VCF && f >= 2 ? 0 : v[P8_P_DOUBLE];
   v[P8_P_DL_ON] = v[P8_P_RV_ON] = f >= 3;
   v[P8_P_DL_TYPE] = 1, v[P8_P_RV_TYPE] = 1;
   v[P8_P_CHORUS] = f >= 4 ? 1 : v[P8_P_CHORUS];
