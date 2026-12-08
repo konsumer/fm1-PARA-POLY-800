@@ -73,6 +73,11 @@ enum {
   P8_NV
 };
 #define P8_FX_FIRST P8_P_DL_ON
+/* The EX's POLY filter (a VCF a voice) is not on the Poly-800, and 8 of them are past what the FM-1 can run (128 % to
+ * 207 % on the factory sounds): its sounds play through the Poly-800's one filter. -DP8_POLY_VCF=1: the POLY filter */
+#ifndef P8_POLY_VCF
+#define P8_POLY_VCF 0
+#endif
 #define P8_FX_N 13
 
 typedef struct {
@@ -114,8 +119,30 @@ void p8_all_sound_off(void);
 void p8_reset(void);
 int p8_fold_key(int n);
 void p8_render(int32_t *L, int32_t *R, int n); /* n <= 256, Q24 (1 << 24 = full scale) */
+void p8_render_fx(int32_t *L, int32_t *R, int n); /* and p8fx_process(L, R, n), overlapped: the same */
+extern uint32_t p8_fx_ticks;                       /* p8_render_fx: the effects' ticks() (either core) */
 uint32_t p8_voices_sounding(void);             /* bit i: voice i's gate is open (any thread: for the screen) */
 int p8_voice_key(int i);
+#if P8_PROF /* firmware.json "cflags" -DP8_PROF=1: where audio()'s time goes, in ticks() */
+enum { P8_PR_VOICE, /* DEGs, MGs, DCO edges */
+       P8_PR_CHAIN, /* footage lines, HP, noise, dips */
+       P8_PR_VCF,
+       P8_PR_CHORUS,
+       P8_PR_CTRL, /* control(), in V */
+#if P8_PROF >= 2 /* core 0's share only, -DP8_PROF=2 */
+       P8_PR_DEG,   /* voices' DEGs (in V) */
+       P8_PR_LINES, /* footage lines, EQ, cubic (in N) */
+       P8_PR_HP,    /* noise, HP, dips, MG amp (in N) */
+       P8_PR_PRE,   /* DEG3s, rests, noise draw (in N) */
+#endif
+#if P8_PROF >= 2
+#define P8_PR_LABELS "V N F C K D L H P"
+#else
+#define P8_PR_LABELS "V N F C K"
+#endif
+       P8_PR_N };
+extern uint32_t p8_prof[P8_PR_N]; /* this block's, added up */
+#endif
 
 /* ---- delay and reverb (p800_fx.c): the original's FX, at half rate */
 void p8fx_init(void);
