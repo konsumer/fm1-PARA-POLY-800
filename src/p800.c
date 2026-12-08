@@ -1227,6 +1227,29 @@ static int degVoice(int i, uint32_t fires, int nch) { /* a voice's CPU key event
 #define P8_PARA_REST 1
 #endif
 #define P8_REST_Q 128 /* Q24: 1/4 of a 16-bit step */
+#ifndef P8_HELD_FAST
+#define P8_HELD_FAST 1
+#endif
+/* a held channel's footage terms at level lv and phase ph: the edge bits, the naive part's sum per line */
+static void footSums(const voice_t *v, int c, int32_t lv, uint32_t ph, uint32_t *mask, int32_t *sum) {
+  const int32_t ped = m24(P8_PED, ONE24);
+  const int wave = E.p.wave[c] == 1;
+  uint32_t m = 0;
+  for (int l = 0; l < NLINE; l++) {
+    sum[l] = 0;
+  }
+  for (int f = 0; f < 4; f++) {
+    const int32_t gf = v->g[c][f];
+    if (!gf) {
+      continue;
+    }
+    const int32_t amp = m24(gf, lv);
+    const int s = v->sh[c][f] < v->smax[c] ? v->sh[c][f] : v->smax[c], line = f < 2 ? wave * 2 + f : L_REST;
+    m |= 1u << (31 - s);
+    sum[line] += ((ph << s) < 0x80000000u ? amp : 0) + m24(amp, ped);
+  }
+  *mask = m;
+}
 static int voiceAsleep(const voice_t *v, int nch) {
   if (v->onT >= 0 || v->offT >= 0 || v->held || v->gate || v->gTone || v->gPed) {
     return 0;
@@ -1538,6 +1561,13 @@ static struct {
 } RN;
 uint32_t p8_fx_ticks; /* the effects' time this block (p8_render_fx) */
 
+static int32_t degLv(const voice_t *v, int c) { /* the channel's level: DEG (with the held leak), DCO level, unison */
+  int32_t ea = deg_amp(v->eg[c].lp);
+  if (v->held && ea < P8_DEG_LEAK) {
+    ea = P8_DEG_LEAK;
+  }
+  return m24(m24(E.lvCur[c], v->ug), ea);
+}
 static void runVoices(uint32_t k) { /* core k's voices, the whole run */
   const int i0 = k ? RN.v1 : 0, i1 = k ? E.nv : RN.v1, nch = RN.nch;
   uint32_t snd = 0, awake = 0;
@@ -1557,6 +1587,22 @@ static void runVoices(uint32_t k) { /* core k's voices, the whole run */
       }
     } else {
       awake |= 1u << i;
+    }
+  }
+  /* sounding voices (gate and pedestal open, no key event due): footage f has an edge in a sample exactly when bit
+   * 31 - shift of the phase flips, and between edges the naive part is per-line sums that change only with the level
+   * (integer sums: the same, added in another order) */
+  uint32_t fmask[8][2];
+  int32_t fsum[8][2][NLINE], flv[8][2];
+  uint8_t fok[8][2] = {{0}}, fdirty[8][2]; /* fok 2: the envelope settled for the run (its level holds) */
+  for (int i = i0; i < i1; i++) {
+    const voice_t *v = &E.voices[i];
+    if (!P8_HELD_FAST || !(awake >> i & 1) || v->key < 0 || !v->gate || v->onT >= 0 || v->offT >= 0) {
+      continue;
+    }
+    for (int c = 0; c < nch; c++) {
+      const degch_t *g = &v->eg[c];
+      fok[i][c] = !g->type && g->U == g->sU ? 2 : 1, flv[i][c] = INT32_MIN, fdirty[i][c] = 1; /* (sums on the first sample) */
     }
   }
   for (int n = 0; n < RN.len; n++) {
@@ -1609,11 +1655,27 @@ static void runVoices(uint32_t k) { /* core k's voices, the whole run */
         if (!audible) {
           continue;
         }
-        int32_t ea = deg_amp(v->eg[c].lp);
-        if (v->held && ea < P8_DEG_LEAK) {
-          ea = P8_DEG_LEAK;
+        if (fok[i][c] && (v->gTone != ONE24 || pedBefore != ONE24)) { /* (the gate shut, or opened: the full pass) */
+          fok[i][c] = 0;
         }
-        const int32_t lv = m24(m24(E.lvCur[c], v->ug), ea);
+        if (fok[i][c]) {
+          if (fok[i][c] == 1 || fdirty[i][c]) {
+            const int32_t lv = degLv(v, c);
+            if (lv != flv[i][c] || fdirty[i][c]) {
+              flv[i][c] = lv, fdirty[i][c] = 0;
+              footSums(v, c, lv, ph0 + inc, &fmask[i][c], fsum[i][c]);
+            }
+          }
+          if (!((ph0 ^ (ph0 + inc)) & fmask[i][c])) { /* no edge: the naive part alone */
+            int32_t *const a = &x->acc[0][(pos + P8_BLEP_Z) & 31];
+            for (int l = 0; l < NLINE; l++) {
+              a[l * 32] += fsum[i][c][l];
+            }
+            continue;
+          }
+          fdirty[i][c] = 1; /* (an edge: this sample the full pass below, new sums the next) */
+        }
+        const int32_t lv = degLv(v, c);
         const int32_t pedDelta = v->gPed - pedBefore;
         const int32_t ped = m24(P8_PED, v->gPed), pedOn = pedDelta > 1677 ? m24(P8_PED, pedDelta) : 0;
         const int wave = E.p.wave[c] == 1, grp = E.p.dbl ? c : (v->idx < 4 ? 0 : 1), toneOn = v->gTone == ONE24;
